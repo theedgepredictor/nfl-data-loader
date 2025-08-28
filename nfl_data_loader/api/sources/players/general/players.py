@@ -1,15 +1,17 @@
 import pandas as pd
 
 from nfl_data_loader.schemas.players.position import HIGH_POSITION_MAPPER, POSITION_MAPPER
-from nfl_data_loader.schemas.players.espn_id_mapper import ESPN_ID_MAPPER
+from nfl_data_loader.schemas.players.espn_id_mapper import ESPN_ID_MAPPER, TEAM_DEFENSES_AS_PLAYERS
 from nfl_data_loader.utils.formatters.reformat_team_name import team_id_repl
 
 def get_player_ids():
     return pd.read_csv('https://raw.githubusercontent.com/dynastyprocess/data/master/files/db_playerids.csv')
 
-def collect_players():
+def collect_players(include_teams_as_players=False):
     data = pd.read_parquet("https://github.com/nflverse/nflverse-data/releases/download/players_components/players.parquet")
     data = team_id_repl(data)
+
+
     data['position_group'] = data.position
     data.position_group = data.position_group.map(POSITION_MAPPER)
     data['high_pos_group'] = data.position_group
@@ -65,6 +67,10 @@ def collect_players():
     data['filled_espn_id'] = data['filled_espn_id'].map({**ESPN_ID_MAPPER, **gsis_to_espn_filler})
     data['espn_id'] = data['espn_id'].fillna(data['filled_espn_id'])
     data = data.drop(columns=['filled_espn_id'])
+
+    if include_teams_as_players:
+        data = pd.concat([data, pd.DataFrame(TEAM_DEFENSES_AS_PLAYERS)], ignore_index=True)
+
     return data
 
 if __name__ == '__main__':

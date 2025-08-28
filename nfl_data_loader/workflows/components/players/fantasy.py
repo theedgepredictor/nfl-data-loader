@@ -7,8 +7,6 @@ from nfl_data_loader.api.sources.players.adv.fantasy.projections import get_play
 from nfl_data_loader.api.sources.players.adv.fantasy.ranks import get_fantasypros_ecr
 from nfl_data_loader.api.sources.players.adv.fantasy.watson import get_player_watson_projections
 from nfl_data_loader.utils.utils import find_year_for_season, find_week_for_season
-from espn_api_orm.calendar.api import ESPNCalendarAPI
-
 
 class PlayerFantasyComponent:
     """

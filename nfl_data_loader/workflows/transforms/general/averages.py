@@ -56,125 +56,169 @@ def dynamic_window_rolling_average(x, attr, mode='season_avg'):
 
     return pd.Series(values, index=x.index)
 
-def ensure_sorted_index(df):
-    # sort and put keys in the index for easier aligned ops
-    df = df.sort_values(['player_id','season','week']).copy()
-    return df.set_index(['player_id','season','week'])
+def ensure_sorted_index(
+    df,
+    entity_cols='player_id',          # str or list/tuple of columns (e.g., ['team','position_group'])
+    season_col='season',
+    week_col='week',
+    entity_name='player_id'           # internal name used for index level 0
+):
+    """
+    Sort and set index for aligned vectorized ops.
+    Index is always [entity_name, season_col, week_col].
+
+    If `entity_cols` is a list/tuple (e.g., ['team','position_group']),
+    we combine them into a single "entity" (stored in `entity_name`) using tuples,
+    so grouping by level 0 treats the composite as one key.
+    """
+    df = df.copy()
+
+    # Build/rename the first-level entity
+    if isinstance(entity_cols, (list, tuple)):
+        # tuple avoids string collisions and stays hashable
+        df[entity_name] = list(zip(*[df[c].values for c in entity_cols]))
+    else:
+        if entity_cols != entity_name:
+            df = df.rename(columns={entity_cols: entity_name})
+
+    df = df.sort_values([entity_name, season_col, week_col]).copy()
+    return df.set_index([entity_name, season_col, week_col])
 
 def _shift_group(df_wide, cols):
     # shift all target cols by player
     g = df_wide.groupby(level=0, sort=False)  # level 0 -> player_id
     shifted = g[cols].shift()
     return shifted
-
 def _within_season_expanding_sum_mean(shifted, how='mean'):
     """
     Vectorized within-season expanding over SHIFTED values:
     mean = csum_nonnull / ccount_nonnull (ignores NaNs),
     sum  = csum_nonnull.
     """
-    # make a same-index Season grouper: (player_id, season)
-    idx = shifted.index
-    ps_grouper = [idx.get_level_values(0), idx.get_level_values(1)]  # player_id, season
+    # 1) force numeric (bad entries -> NaN)
+    shifted_num = shifted.apply(pd.to_numeric, errors='coerce')
 
-    # non-null mask for counts
-    nn = shifted.notna().astype(np.int64)
+    # 2) non-null mask for counts
+    nn = shifted_num.notna().astype(np.int64)
 
-    # cumsum over season for sums and counts
-    csum = shifted.fillna(0).groupby(ps_grouper, sort=False).cumsum()
-    ccnt = nn.groupby(ps_grouper, sort=False).cumsum()
+    # 3) season grouper = (entity at level 0, season at level 1)
+    g_levels = [0, 1]
+
+    # 4) cumsum over season (sum & count)
+    csum = shifted_num.fillna(0).groupby(level=g_levels, sort=False).cumsum()
+    ccnt = nn.groupby(level=g_levels, sort=False).cumsum()
 
     if how == 'sum':
         out = csum
-    else:  # mean
+    else:
         out = csum / ccnt
-        out = out.where(ccnt > 0)  # keep NaN if no prior data
+        out = out.where(ccnt > 0)
     return out
+
 
 def _career_rolling_lastN(shifted, N):
     """
     Player-level rolling over SHIFTED values for all columns at once.
-    N can be scalar (int) -> one rolling,
-    or an array per row to pick between two precomputed windows (17 vs 18).
     """
-    g = shifted.groupby(level=0, sort=False)  # by player_id
+    shifted_num = shifted.apply(pd.to_numeric, errors='coerce')
+    g = shifted_num.groupby(level=0, sort=False)  # by entity (player/team/tuple)
     if np.isscalar(N):
-        return g[shifted.columns].rolling(window=N, min_periods=1).mean() \
-                .reset_index(level=0, drop=True)
+        return (g[shifted_num.columns]
+                .rolling(window=N, min_periods=1).mean()
+                .reset_index(level=0, drop=True))
     else:
-        # We precompute both 17 and 18 and select by position later.
-        roll17 = g[shifted.columns].rolling(window=17, min_periods=1).mean() \
-                    .reset_index(level=0, drop=True)
-        roll18 = g[shifted.columns].rolling(window=18, min_periods=1).mean() \
-                    .reset_index(level=0, drop=True)
+        roll17 = (g[shifted_num.columns]
+                  .rolling(window=17, min_periods=1).mean()
+                  .reset_index(level=0, drop=True))
+        roll18 = (g[shifted_num.columns]
+                  .rolling(window=18, min_periods=1).mean()
+                  .reset_index(level=0, drop=True))
         return roll17, roll18
+
 
 def _career_rolling_lastN_sum(shifted, N):
-    g = shifted.groupby(level=0, sort=False)
+    shifted_num = shifted.apply(pd.to_numeric, errors='coerce')
+    g = shifted_num.groupby(level=0, sort=False)
     if np.isscalar(N):
-        return g[shifted.columns].rolling(window=N, min_periods=1).sum() \
-                .reset_index(level=0, drop=True)
+        return (g[shifted_num.columns]
+                .rolling(window=N, min_periods=1).sum()
+                .reset_index(level=0, drop=True))
     else:
-        roll17 = g[shifted.columns].rolling(window=17, min_periods=1).sum() \
-                    .reset_index(level=0, drop=True)
-        roll18 = g[shifted.columns].rolling(window=18, min_periods=1).sum() \
-                    .reset_index(level=0, drop=True)
+        roll17 = (g[shifted_num.columns]
+                  .rolling(window=17, min_periods=1).sum()
+                  .reset_index(level=0, drop=True))
+        roll18 = (g[shifted_num.columns]
+                  .rolling(window=18, min_periods=1).sum()
+                  .reset_index(level=0, drop=True))
         return roll17, roll18
 
-def dynamic_window_all_attrs(df_grouped_weekly, attrs, mode='season_avg'):
+def dynamic_window_all_attrs(
+    df_grouped_weekly,
+    attrs,
+    mode='season_avg',
+    entity_cols='player_id',      # str or list/tuple (e.g., ['team','position_group'])
+    season_col='season',
+    week_col='week',
+    add_prefix=False              # keep for backwards-compat; set False (no prefixes)
+):
     """
-    Vectorized, multi-column version of your dynamic rolling logic.
-    Expects df_grouped_weekly indexed by ['player_id','season','week']
-    and containing the aggregated weekly columns `attrs`.
-    Returns a DataFrame with SAME index and columns named per mode, e.g. 'season_avg_<attr>'
+    Vectorized, multi-column dynamic rolling.
+    Accepts any "entity" definition via `entity_cols`; internally the index is
+    [player_id, season, week] where 'player_id' is either the true player id or a composite key.
+
+    Returns: DataFrame with SAME index (no renaming/prefixing by default).
     """
-    df = df_grouped_weekly.copy()
+    # Ensure expected index layout for downstream helpers that assume
+    # index levels: 0->entity, 1->season, 2->week
+    if (
+        isinstance(df_grouped_weekly.index, pd.MultiIndex)
+        and list(df_grouped_weekly.index.names) == ['player_id', season_col, week_col]
+    ):
+        df = df_grouped_weekly.copy()
+    else:
+        df = ensure_sorted_index(
+            df_grouped_weekly,
+            entity_cols=entity_cols,
+            season_col=season_col,
+            week_col=week_col,
+            entity_name='player_id'
+        )
+
     shifted = _shift_group(df, attrs)
 
-    out = None
-
     if mode == 'career_avg':
-        # career expanding mean over shifted values
         g = shifted.groupby(level=0, sort=False)
         out = g[attrs].expanding(min_periods=1).mean().reset_index(level=0, drop=True)
 
     elif mode == 'form':
-        # last-3 over career (shifted)
         g = shifted.groupby(level=0, sort=False)
         out = g[attrs].rolling(window=3, min_periods=1).mean().reset_index(level=0, drop=True)
 
     elif mode in ('season_avg','season_total'):
-        # default within-season expanding on SHIFTED
         within = _within_season_expanding_sum_mean(
             shifted, how=('sum' if mode=='season_total' else 'mean')
         )
-
-        # Week-1 override: career rolling last N = 17 before 2021, else 18 (exactly your first function)
+        # Week-1 override: use career lastN (17 pre-2021, else 18)
         week = df.index.get_level_values(2).to_numpy()
         season = df.index.get_level_values(1).to_numpy()
         is_week1 = (week == 1)
         if is_week1.any():
             use18 = (season >= 2021)
-            # compute both, then pick positions
             if mode == 'season_avg':
                 roll17, roll18 = _career_rolling_lastN(shifted, N=[17,18])
             else:
                 roll17, roll18 = _career_rolling_lastN_sum(shifted, N=[17,18])
 
-            # start from within and replace by position
             out = within.copy()
-            # positional indices for week1 rows
             pos = np.nonzero(is_week1)[0]
-            # assign per column using .iloc to avoid boolean alignment issues
             out.iloc[pos] = np.where(use18[pos, None], roll18.iloc[pos], roll17.iloc[pos])
         else:
             out = within
 
     else:
-        # default to 'form'
         g = shifted.groupby(level=0, sort=False)
         out = g[attrs].rolling(window=3, min_periods=1).mean().reset_index(level=0, drop=True)
 
-    # rename columns with mode prefix
-    out = out.add_prefix(f'{mode}_')
+    if add_prefix:
+        out = out.add_prefix(f'{mode}_')  # default: no prefix
     return out

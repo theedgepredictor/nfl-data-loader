@@ -13,6 +13,9 @@ def _fill_pre_2002_roster(year):
     r_data = pd.read_parquet(f"https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_{year}.parquet")
     r_data = r_data[[
         'gsis_id',
+        'espn_id',
+        'pfr_id',
+        'full_name',
         'season',
         'team',
         'depth_chart_position',
@@ -21,7 +24,6 @@ def _fill_pre_2002_roster(year):
         'status',
         'years_exp',
         'birth_date',
-        'full_name'
     ]]
     rosters = []
     for week in range(1, 18 + 4):
@@ -41,7 +43,7 @@ def collect_roster(year):
         if year < find_year_for_season():
             return pd.DataFrame()
         print(f'Cant get latest rosters for {year}...using latest player pull as week 1 data')
-        player_nfld_df = collect_players()[['player_id', 'birth_date','position', 'latest_team','status_abbr', 'status','years_of_experience','jersey_number']]
+        player_nfld_df = collect_players()[['player_id', 'espn_id', 'pfr_id','birth_date','position', 'latest_team','status_abbr', 'status','years_of_experience','jersey_number']]
         player_nfld_df = player_nfld_df.rename(
             columns={
                 'latest_team': 'team',
@@ -53,6 +55,9 @@ def collect_roster(year):
         player_nfld_df['week'] = 1
 
     player_nfld_df = team_id_repl(player_nfld_df)
+    if player_nfld_df['week'].isnull().sum() > 0:
+        player_nfld_df['week'] = 1
+        player_nfld_df['week'] = player_nfld_df['week'].astype(int)
     player_nfld_df = player_nfld_df[[
         'season',
         'week',
@@ -64,6 +69,8 @@ def collect_roster(year):
         'status',
         'status_description_abbr',
         'gsis_id',
+        'espn_id',
+        'pfr_id',
         'full_name',
         # 'sportradar_id',
         # 'yahoo_id',
@@ -131,20 +138,44 @@ def collect_depth_chart(season):
         data = pd.read_parquet(f'https://github.com/nflverse/nflverse-data/releases/download/depth_charts/depth_charts_{season}.parquet')
         data = data.rename(columns={'club_code': 'team', 'depth_position': 'depth_chart_position', 'gsis_id': 'player_id'})
         data = team_id_repl(data)
+        if 'week' not in data.columns:
+            data = data.rename(columns={
+                'pos_abb': 'depth_chart_position',
+                'pos_rank':'depth_team',
+                'pos_grp': 'formation'
+            })
+            data['season'] = season
+            data['week'] = 1
+            data['formation'] = data['formation'].map({
+                "Base 4-3 D": "Defense",
+                "Base 3-4 D": "Defense",
+                "3WR 1TE": "Offense",
+                "2WR 2TE": "Offense",
+                "Special Teams": "Special Teams",
+            })
+            data = data.drop_duplicates(['player_id','formation'],keep='first')
         data = data[data.week.notnull()].copy()
         data.week = data.week.astype(int)
         data = data[[
+            'player_id',
             'season',
             'team',
             'week',
             'depth_team',
-            'player_id',
-            'position',
+            'formation',
             'depth_chart_position',
         ]]
-        data['position_group'] = data.position
-        data.position_group = data.position_group.map(POSITION_MAPPER)
         data['depth_team'] = data['depth_team'].astype(int)
+        data = data.rename(columns={'depth_team':'depth_chart_rank','formation':'depth_formation'})
         return data
-    except:
+    except Exception as e:
         return pd.DataFrame()
+
+def get_snap_counts(season):
+    try:
+        data = pd.read_parquet(f'https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_{season}.parquet')
+        data = team_id_repl(data)
+        return data
+    except Exception as e:
+        return pd.DataFrame()
+
