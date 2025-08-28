@@ -9,7 +9,7 @@ from nfl_data_loader.api.feature_stores.players.player_regular_season_game impor
 from nfl_data_loader.workflows.components.players.classes.career_player_rating import CareerPlayerRating
 from nfl_data_loader.workflows.components.players.classes.player_rating_matrix import QuarterbackPositionGroupRatingMatrix
 from nfl_data_loader.workflows.components.players.classes.player_rating_state import PlayerRatingState
-from nfl_data_loader.workflows.components.players.state import PlayerStateDataComponent
+from nfl_data_loader.workflows.components.players.state import WeeklyPlayer
 from nfl_data_loader.api.feature_stores.events.events import load_exavg_event_feature_store
 from nfl_data_loader.workflows.transforms.players.player import get_preseason_players, MADDEN_FEATURES, impute_base_player_ratings, adjust_preseason_ratings
 
@@ -81,7 +81,7 @@ class PlayerRatingComponent:
         """
 
         print(f"    Loading player data {datetime.datetime.now()}")
-        player_state_component = PlayerStateDataComponent(self.load_seasons, season_type=self.season_type)
+        player_state_component = WeeklyPlayer(self.load_seasons, season_type=self.season_type)
         player_states = player_state_component.run_pipeline()
 
         print(f"    Loading offensive aggregated player stat data {datetime.datetime.now()}")

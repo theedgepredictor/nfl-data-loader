@@ -53,6 +53,7 @@ def _calculate_passer_rating(df):
 
     return passer_rating
 
+
 def stat_collection(year, season_type="REG", mode='team'):
     TEAM_STATS = [
         'team',

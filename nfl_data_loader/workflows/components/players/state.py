@@ -12,7 +12,7 @@ from nfl_data_loader.utils.formatters.general import df_rename_fold
 from nfl_data_loader.utils.utils import find_year_for_season
 
 
-class PlayerStateDataComponent:
+class WeeklyPlayer:
     """
     Main class for extracting, merging, and building weekly states for NFL players.
     Handles roster, starter, injury, depth chart, and game participation data.
@@ -22,7 +22,6 @@ class PlayerStateDataComponent:
         self.load_seasons = load_seasons
         self.season_type = season_type
         self.db = self.extract()
-        self.players = self.get_static_players()
         self.team_events = self.static_team_events()
         #self.playerverse = self.init_playerverse()
         #self.df = self.run_pipeline()
@@ -47,6 +46,8 @@ class PlayerStateDataComponent:
         print(f"    Loading schedule data {datetime.datetime.now()}")
         schedule = get_schedules(self.load_seasons, self.season_type)
 
+        players = collect_players()
+
         ### Rosters
         print(f"    Loading weekly player roster data {datetime.datetime.now()}")
         rosters = pd.concat([collect_roster(season) for season in self.load_seasons])
@@ -66,19 +67,15 @@ class PlayerStateDataComponent:
         ### Stats Weekly
         print(f"    Loading weekly player stats data {datetime.datetime.now()}")
         stats_weekly = collect_weekly_espn_player_stats(max(self.load_seasons), season_type=self.season_type).rename(columns={'recent_team': 'team'})
+        stats_weekly = stats_weekly[stats_weekly.season.isin(self.load_seasons)].copy()
 
         print(f"    Loading defensive weekly player stats data {datetime.datetime.now()}")
         def_stats_weekly = collect_weekly_espn_player_stats(max(self.load_seasons), season_type=self.season_type, group='def')
+        def_stats_weekly = def_stats_weekly[def_stats_weekly.season.isin(self.load_seasons)].copy()
 
         print(f"    Loading special teams weekly player stats data {datetime.datetime.now()}")
         kicking_stats_weekly = collect_weekly_espn_player_stats(max(self.load_seasons), season_type=self.season_type, group='kicking')
-
-        ### Players
-        print(f"    Loading players data {datetime.datetime.now()}")
-        players = collect_players()
-
-        combine = collect_combine()
-
+        kicking_stats_weekly = kicking_stats_weekly[kicking_stats_weekly.season.isin(self.load_seasons)].copy()
 
         return {
             'games': schedule,
@@ -90,7 +87,6 @@ class PlayerStateDataComponent:
             'def_player_stats': def_stats_weekly,
             'kicking_player_stats': kicking_stats_weekly,
             'players': players,
-            'combine': combine
         }
 
     def run_pipeline(self):
@@ -100,10 +96,9 @@ class PlayerStateDataComponent:
         """
 
         print(f"    Making Playerverse {datetime.datetime.now()}")
-        df = self.init_players()
 
         ### Add game participants
-        df = self.add_game_participants(df)
+        df = self.add_game_participants()
 
         ### Add events
         df = self.add_valid_games(df)
@@ -117,104 +112,23 @@ class PlayerStateDataComponent:
         df = df[[
             'game_id',
             'player_id',
+            'espn_id',
+            'pfr_id',
             'season',
             'week',
             'team',
+            'jersey_number',
             'high_pos_group',
             'position_group',
             'position',
-            'starter',
+            'depth_chart_position',
+            'depth_chart_rank',
+            #'depth_formation',
             'status',
             'report_status',
+            'injury_designation',
             'playerverse_status'
         ]]
-        return df
-
-
-    def get_static_players(self):
-        """
-        Merges player metadata with combine results for static player attributes.
-        Returns a DataFrame of player metadata.
-        """
-        """
-        Pull from player and combine data
-        """
-        df = self.db['players']
-
-        ### Combine Extractor (First Come)
-        combine_df = self.db['combine']
-        # combine_df = combine_df[combine_df.position_group == position_group].copy()
-        valid_combine_df = combine_df[combine_df.pfr_id.notnull()].copy()[[
-            'pfr_id',
-            'forty',
-            'bench',
-            'vertical',
-            'broad_jump',
-            'cone',
-            'shuttle'
-        ]]
-        valid_combine_df = pd.merge(valid_combine_df, df[['player_id', 'pfr_id']], on='pfr_id', how='left').drop(columns=['pfr_id'])
-        invalid_combine_df = combine_df[combine_df.pfr_id.isnull()].copy()[[
-            'name',
-            'position_group',
-            'forty',
-            'bench',
-            'vertical',
-            'broad_jump',
-            'cone',
-            'shuttle'
-        ]]
-        invalid_combine_df = pd.merge(invalid_combine_df, df[['name', 'position_group', 'player_id']], on=['name', 'position_group'], how='left').drop(columns=['name', 'position_group'])
-        combine_df = pd.concat([valid_combine_df, invalid_combine_df], axis=0).reset_index(drop=True)
-        df = df.merge(combine_df, on='player_id', how='left')
-        df = df[[
-            'player_id',
-            'name',
-            # 'common_first_name',
-            'first_name',
-            'last_name',
-            # 'short_name',
-            # 'football_name',
-            # 'suffix',
-            # 'esb_id',
-            # 'nfl_id',
-            'pfr_id',
-            # 'pff_id',
-            # 'otc_id',
-            'espn_id',
-            # 'smart_id',
-            'birth_date',
-            # 'high_pos_group',
-            # 'position_group',
-            # 'position',
-            'height',
-            'weight',
-            'headshot',
-            'college_name',
-            'college_conference',
-            # 'jersey_number',
-            'rookie_season',
-            # 'last_season',
-            # 'latest_team',
-            # 'status',
-            # 'status_abbr',
-            # 'ngs_status',
-            # 'ngs_status_short_description',
-            # 'years_of_experience',
-            # 'pff_position',
-            # 'pff_status',
-            'draft_year',
-            'draft_round',
-            'draft_pick',
-            'draft_team',
-            'forty',
-            'bench',
-            'vertical',
-            'broad_jump',
-            'cone',
-            'shuttle'
-        ]]
-        # df['last_updated'] = pd.to_datetime('now')
         return df
 
     def static_team_events(self):
@@ -260,43 +174,73 @@ class PlayerStateDataComponent:
             'is_home'
         ]]
 
-    def init_players(self):
-        """
-        Creates a base DataFrame of all players for all weeks/seasons, based on rookie season.
-        Returns a DataFrame of player-week snapshots.
-        """
-        players_df = self.players[[
-            'player_id',
-            'espn_id',
-            'pfr_id',
-            'birth_date',
-            # 'height',
-            # 'weight',
-            'rookie_season',
-            'draft_year',
-        ]]
-        playerverse = []
-        ### Create snapshot for each player for each valid season week pair based on rookie season
-        for season in range(1999, find_year_for_season()+1):
-            for week in range(1, (18 + 1 + 4 if season >= 2021 else 17 + 1 + 4)):
-                snapshot = players_df[players_df.rookie_season <= season].copy()
-                snapshot['season'] = season
-                snapshot['week'] = week
-                playerverse.append(snapshot)
-        df = pd.concat(playerverse, axis=0).reset_index(drop=True)
-        return df
+    def _norm_id(self, s: pd.Series) -> pd.Series:
+        # normalize to clean strings, not "nan"/"None", and strip trailing .0 from floaty ids
+        s = s.astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
+        return s.replace({'nan': pd.NA, 'None': pd.NA, '': pd.NA})
 
-    def add_game_participants(self, df):
+    def _enrich_ids_from_players(self,rosters_df: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
+        ro = rosters_df.copy()
+
+        # 1) normalize all ID columns to string-like
+        for df in (ro, players):
+            for c in ('player_id', 'espn_id', 'pfr_id'):
+                if c in df.columns:
+                    df[c] = self._norm_id(df[c])
+
+        # 2) make unique lookup maps for each key to avoid cartesian merges
+        by_player = players.dropna(subset=['player_id']).drop_duplicates('player_id')[['player_id', 'espn_id', 'pfr_id']]
+        by_espn = players.dropna(subset=['espn_id']).drop_duplicates('espn_id')[['espn_id', 'player_id', 'pfr_id']]
+        by_pfr = players.dropna(subset=['pfr_id']).drop_duplicates('pfr_id')[['pfr_id', 'player_id', 'espn_id']]
+
+        # 3) fill from player_id -> espn/pfr
+        ro = ro.merge(
+            by_player.rename(columns={'espn_id': '_espn_from_pid', 'pfr_id': '_pfr_from_pid'}),
+            how='left', on='player_id'
+        )
+        ro['espn_id'] = ro['espn_id'].fillna(ro['_espn_from_pid'])
+        ro['pfr_id'] = ro['pfr_id'].fillna(ro['_pfr_from_pid'])
+        ro = ro.drop(columns=['_espn_from_pid', '_pfr_from_pid'])
+
+        # 4) fill from espn_id -> player_id/pfr
+        ro = ro.merge(
+            by_espn.rename(columns={'player_id': '_pid_from_espn', 'pfr_id': '_pfr_from_espn'}),
+            how='left', on='espn_id'
+        )
+        ro['player_id'] = ro['player_id'].fillna(ro['_pid_from_espn'])
+        ro['pfr_id'] = ro['pfr_id'].fillna(ro['_pfr_from_espn'])
+        ro = ro.drop(columns=['_pid_from_espn', '_pfr_from_espn'])
+
+        # 5) fill from pfr_id -> player_id/espn
+        ro = ro.merge(
+            by_pfr.rename(columns={'player_id': '_pid_from_pfr', 'espn_id': '_espn_from_pfr'}),
+            how='left', on='pfr_id'
+        )
+        ro['player_id'] = ro['player_id'].fillna(ro['_pid_from_pfr'])
+        ro['espn_id'] = ro['espn_id'].fillna(ro['_espn_from_pfr'])
+        ro = ro.drop(columns=['_pid_from_pfr', '_espn_from_pfr'])
+
+        # final tidy
+        ro = ro.drop_duplicates(['player_id', 'season', 'week', 'team', 'jersey_number']).reset_index(drop=True)
+        return ro
+
+    def add_game_participants(self):
         """
         Merges roster, starter, and stats info for each player-week-team.
         Returns a DataFrame with participation flags and metadata.
         """
-        espn_ids = df[['espn_id', 'player_id']].drop_duplicates()
+        players = self.db['players'].copy()
+        players = players[(players.last_season >= min(self.load_seasons))].copy()[[
+            'player_id',
+            'espn_id',
+            'pfr_id',
+        ]]
 
         ### Rosters
-
         rosters_df = self.db['rosters'][[
             'player_id',
+            'espn_id',
+            'pfr_id',
             'season',
             'week',
             'team',
@@ -307,8 +251,10 @@ class PlayerStateDataComponent:
             'jersey_number',
             'status',
         ]]
+        rosters_df = rosters_df[rosters_df.status != 'TRD'].copy()
 
-        rosters_df = rosters_df.merge(espn_ids, how='left', on=['player_id'])
+        rosters_df = self._enrich_ids_from_players(rosters_df, players)
+
         starters_df = self.db['starters'].drop(columns=['game_id', 'game_type'])
         starters_df['espn_id'] = starters_df['espn_id'].astype(int)
         starters_df['espn_id'] = starters_df['espn_id'].astype(str)
@@ -324,9 +270,8 @@ class PlayerStateDataComponent:
         ]
                                       )
         rosters_df['rostered'] = True
-        rosters_df = rosters_df.drop(columns=['espn_id'])
 
-        jersey_numbers = rosters_df[['player_id', 'season', 'week', 'team', 'jersey_number', 'depth_chart_position']].drop_duplicates(['player_id', 'season', 'week', 'team', 'jersey_number', 'depth_chart_position', ]).copy()
+        jersey_numbers = rosters_df[['player_id','espn_id','pfr_id', 'season', 'week', 'team', 'jersey_number','depth_chart_position',]].drop_duplicates(['player_id','espn_id','pfr_id', 'season', 'week', 'team', 'jersey_number','depth_chart_position',]).copy()
 
         ### Game Stats
 
@@ -352,11 +297,7 @@ class PlayerStateDataComponent:
             ])
         stats_df = stats_df.merge(jersey_numbers, how='left', on=['player_id', 'season', 'week', 'team'])
 
-        stats_df = pd.concat([stats_df, rosters_df], axis=0).drop_duplicates(['player_id', 'season', 'week', 'team', 'jersey_number', 'position_group'], keep='first').reset_index(drop=True)
-        df = df.merge(stats_df, how='left', on=[
-            'player_id',
-            'season',
-            'week'])
+        rosters_df = pd.concat([stats_df, rosters_df], axis=0).drop_duplicates(['player_id', 'season', 'week', 'team', 'jersey_number', 'position_group'], keep='last').reset_index(drop=True)
 
         ### Add depth charts
 
@@ -365,20 +306,21 @@ class PlayerStateDataComponent:
             'season',
             'week',
             'team',
-            'position',
-            'depth_team',
             'depth_chart_position',
-        ]].rename(columns={'position': 'depth_chart_position_raw'})
+            'depth_chart_rank',
+            'depth_formation',
+        ]]
 
-        df = df.merge(depth_chart_df, how='left', on=[
+        rosters_df['depth_formation'] = rosters_df['high_pos_group'].map({'off':'Offense','def':'Defense','st':'Special Teams'})
+
+        rosters_df = rosters_df.merge(depth_chart_df.drop(columns=['depth_chart_position']), how='left', on=[
             'player_id',
             'season',
             'week',
             'team',
-            'depth_chart_position',
+            'depth_formation',
         ])
 
-        df = df.drop(columns=['depth_chart_position_raw'])
 
         ### Add starters
 
@@ -392,14 +334,14 @@ class PlayerStateDataComponent:
 
         starters_df = pd.concat([qb_starters_df, starters_df.drop(columns=['played', 'espn_id'])], axis=0).drop_duplicates(['player_id', 'season', 'week', 'team'], keep='first').reset_index(drop=True)
 
-        df = df.merge(starters_df, how='left', on=[
+        rosters_df = rosters_df.merge(starters_df, how='left', on=[
             'player_id',
             'season',
             'week',
             'team'
         ])
 
-        return df
+        return rosters_df
 
     def add_valid_games(self, df):
         """
@@ -462,7 +404,7 @@ class PlayerStateDataComponent:
         df['injury_report_date_modified'] = pd.to_datetime(df.injury_report_date_modified)
         df['pre_kickoff_injury_designation'] = df['game_datetime'] > df['injury_report_date_modified']
         ## Drop for now until we setup injury type
-        df = df.drop(columns=['injury_report_date_modified', 'practice_status', 'practice_primary_injury', 'practice_secondary_injury', 'report_status', 'report_primary_injury', 'report_secondary_injury'])
+        df = df.drop(columns=['injury_report_date_modified', 'practice_status', 'practice_primary_injury', 'practice_secondary_injury','report_primary_injury', 'report_secondary_injury'])
 
         ### Need to clean this up and make injury type but for now this will do
 
@@ -484,13 +426,17 @@ class PlayerStateDataComponent:
         ## If the player has the status of RET then they are retired
         df.loc[((df['status'] == 'RET')), 'playerverse_status'] = 'RETIRED'
         ## If the player has the report_status of OUT then they are injured
-        df.loc[(((df['report_status'] == 'Out') & (df['pre_kickoff_injury_designation'] == True))), 'playerverse_status'] = 'INJURED'
+        df.loc[(((df['report_status'] == 'Out') & (df['injury_designation'] == True))), 'playerverse_status'] = 'INJURED'
+        df.loc[((df['status'].isin(['INA']))), 'playerverse_status'] = 'INJURED'
+
+        df.loc[((df['status'].isin(['ACT','RES']) )), 'playerverse_status'] = 'ROSTERED' # leaving like this in case I want to split out status
+
         ## If the player has stats then they played
         df.loc[((df['played'] == True)), 'playerverse_status'] = 'PLAYED'
         df.loc[((df['playerverse_status'] == 'NONE') & (df['status'].isin(['ACT','RES']) )), 'playerverse_status'] = 'ROSTERED' # leaving like this in case I want to split out status
         df.loc[((df['playerverse_status'] == 'NONE') & (df['rostered'] == True)), 'playerverse_status'] = 'ROSTERED'
-        df.loc[((df['playerverse_status'] == 'NONE')), 'playerverse_status'] = 'FREE_AGENT'
-        return df
+        df.loc[((df['playerverse_status'] == 'NONE') | (df['status']=='CUT')), 'playerverse_status'] = 'FREE_AGENT'
+        return df[df.playerverse_status!='NO_GAME'].copy()
 
     def add_event_qb_starters(self, df):
         """
@@ -521,5 +467,5 @@ class PlayerStateDataComponent:
 
 
 if __name__ == '__main__':
-    pdc = PlayerStateDataComponent(list(range(1999, 2025)))
-    df = pdc.playerverse
+    pdc = WeeklyPlayer(list(range(2020, 2025)))
+    df = pdc.run_pipeline()

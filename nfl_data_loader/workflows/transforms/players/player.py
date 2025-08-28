@@ -202,28 +202,6 @@ def get_preseason_players(season):
         'is_rookie', 'last_season_av']+list(MADDEN_ATTRIBUTE_MAP.keys())]
     return df
 
-def make_player_avg_group_features_fast(data, group_features_dict, mode='season_avg'):
-    """
-    data must contain ['player_id','season','week'] + attrs.
-    group_features_dict: {attr: agg_fn}
-    Returns a DataFrame indexed by ['player_id','season','week'] with mode-prefixed columns.
-    """
-    # 1) Aggregate ONCE for all attrs
-    agg_map = group_features_dict  # e.g., {'completions':'sum', 'passing_yards':'sum', ...}
-    dfw = (data
-           .groupby(['player_id','season','week'], as_index=False)
-           .agg(agg_map))
-    dfw = ensure_sorted_index(dfw)
-
-    attrs = list(agg_map.keys())
-
-    # 2) Compute the chosen mode across ALL attrs at once
-    out = dynamic_window_all_attrs(dfw, attrs, mode=mode)
-    out.index = dfw.index  # aligned
-
-    # If you prefer the old return shape (reset index):
-    return out.reset_index()
-
 def impute_base_player_ratings(df):
     general_features = [
         'forty',
