@@ -1,5 +1,6 @@
 import datetime
 
+import numpy as np
 import pandas as pd
 
 from nfl_data_loader.api.sources.events.games.games import get_schedules
@@ -7,7 +8,7 @@ from nfl_data_loader.api.sources.players.boxscores.boxscores import collect_week
 from nfl_data_loader.api.sources.players.general.combine import collect_combine
 from nfl_data_loader.api.sources.players.general.players import collect_players
 from nfl_data_loader.api.sources.players.injuries.injuries import collect_injuries
-from nfl_data_loader.api.sources.players.rosters.rosters import collect_roster, get_starters, collect_depth_chart
+from nfl_data_loader.api.sources.players.rosters.rosters import collect_roster, get_starters, collect_depth_chart, get_snap_counts
 from nfl_data_loader.utils.formatters.general import df_rename_fold
 from nfl_data_loader.utils.utils import find_year_for_season
 
@@ -27,9 +28,6 @@ class WeeklyPlayer:
         #self.df = self.run_pipeline()
 
         ### Create Player State
-
-        ### Create Team State
-        #### - GameID -> QB, RB, WR
 
     def extract(self):
         """
@@ -64,6 +62,10 @@ class WeeklyPlayer:
         print(f"    Loading weekly player depth chart data {datetime.datetime.now()}")
         depth_charts = pd.concat([collect_depth_chart(season) for season in self.load_seasons])
 
+        ### Snap Counts
+        print(f"    Loading weekly player snap count data {datetime.datetime.now()}")
+        snap_counts = pd.concat([get_snap_counts(season) for season in self.load_seasons])
+
         ### Stats Weekly
         print(f"    Loading weekly player stats data {datetime.datetime.now()}")
         stats_weekly = collect_weekly_espn_player_stats(max(self.load_seasons), season_type=self.season_type).rename(columns={'recent_team': 'team'})
@@ -87,6 +89,7 @@ class WeeklyPlayer:
             'def_player_stats': def_stats_weekly,
             'kicking_player_stats': kicking_stats_weekly,
             'players': players,
+            'snap_counts': snap_counts,
         }
 
     def run_pipeline(self):
@@ -103,6 +106,9 @@ class WeeklyPlayer:
         ### Add events
         df = self.add_valid_games(df)
 
+        ### Ensure QB starters from events (safe, idempotent)
+        df = self.add_event_qb_starters(df)
+
         ### Add injuries
         df = self.add_injuries(df)
 
@@ -117,17 +123,36 @@ class WeeklyPlayer:
             'season',
             'week',
             'team',
+            'opponent',  # NEW from add_valid_games
+            'home_or_away',  # NEW
+            'game_type',  # your SeasonType, unchanged
+            'game_datetime',  # UTC
+            'game_datetime_et',  # ET tz-aware
+            'game_date',  # ET naive
+            'day',  # ET date
+            'is_game_over',
             'jersey_number',
             'high_pos_group',
             'position_group',
             'position',
             'depth_chart_position',
             'depth_chart_rank',
-            #'depth_formation',
             'status',
+            'playerverse_status',
+            'activated',
+            'declared_inactive',
+            'starter',
+            'played',
             'report_status',
-            'injury_designation',
-            'playerverse_status'
+            'report_primary_injury',
+            #'injury_designation',
+            'offensive_snaps_played',
+            'defense_snaps_played',
+            'st_snaps_played',
+            'total_offensive_snaps',
+            'total_defensive_snaps',
+            'total_st_snaps',
+            'snap_counts_confirmed',  # NEW
         ]]
         return df
 
@@ -274,7 +299,6 @@ class WeeklyPlayer:
         jersey_numbers = rosters_df[['player_id','espn_id','pfr_id', 'season', 'week', 'team', 'jersey_number','depth_chart_position',]].drop_duplicates(['player_id','espn_id','pfr_id', 'season', 'week', 'team', 'jersey_number','depth_chart_position',]).copy()
 
         ### Game Stats
-
         stats_df = pd.DataFrame()
         for groups in ['player_stats', 'def_player_stats', 'kicking_player_stats']:
             s = self.db[groups][[
@@ -300,7 +324,6 @@ class WeeklyPlayer:
         rosters_df = pd.concat([stats_df, rosters_df], axis=0).drop_duplicates(['player_id', 'season', 'week', 'team', 'jersey_number', 'position_group'], keep='last').reset_index(drop=True)
 
         ### Add depth charts
-
         depth_chart_df = self.db['depth_charts'][[
             'player_id',
             'season',
@@ -323,7 +346,6 @@ class WeeklyPlayer:
 
 
         ### Add starters
-
         qb_starters_df = self.team_events[[
             'season',
             'week',
@@ -341,26 +363,108 @@ class WeeklyPlayer:
             'team'
         ])
 
+
+        rosters_df = self.add_snap_counts(rosters_df)
+
+
         return rosters_df
+
+    def add_snap_counts(self, df):
+        ### Add Snap Counts
+        sc = self.db['snap_counts'][[
+            'season',
+            'week',
+            'team',
+            'offense_snaps',
+            'defense_snaps',
+            'st_snaps',
+            'offense_pct',
+            'defense_pct',
+            'st_pct'
+        ]]
+
+        # Normalize pct columns to 0–1 if they happen to be 0–100
+        for col in ['offense_pct', 'defense_pct', 'st_pct']:
+            if sc[col].max(skipna=True) > 1.5:  # loose check for 100-based %
+                sc[col] = sc[col] / 100.0
+
+        # Per-row estimates of team totals (avoid div-by-zero)
+        sc['off_total_est'] = np.where(sc['offense_pct'] > 0, sc['offense_snaps'] / sc['offense_pct'], np.nan)
+        sc['def_total_est'] = np.where(sc['defense_pct'] > 0, sc['defense_snaps'] / sc['defense_pct'], np.nan)
+        sc['st_total_est'] = np.where(sc['st_pct'] > 0, sc['st_snaps'] / sc['st_pct'], np.nan)
+
+        # Aggregate to team/week totals (median is robust to small rounding noise)
+        def round_median(s):
+            s = s.dropna()
+            return int(np.round(s.median())) if len(s) else pd.NA
+
+        team_totals = (
+            sc.groupby(['season', 'week', 'team'])
+                .agg(
+                total_offensive_snaps=('off_total_est', round_median),
+                total_defensive_snaps=('def_total_est', round_median),
+                total_st_snaps=('st_total_est', round_median),
+            )
+                .reset_index()
+        )
+
+        # --- 2) Your existing player-level merge ---
+        snap_counts_df = self.db['snap_counts'][[
+            'pfr_player_id', 'season', 'week', 'team',
+            'offense_snaps', 'defense_snaps', 'st_snaps'
+        ]].rename(columns={'offense_snaps': 'offensive_snaps_played','defense_snaps':'defense_snaps_played','st_snaps':'st_snaps_played','pfr_player_id':'pfr_id'})
+
+        df = (
+                df
+                .merge(snap_counts_df, how='left', on=['pfr_id', 'season', 'week', 'team'])
+                .merge(team_totals, how='left', on=['season', 'week', 'team'])
+            )
+        return df
 
     def add_valid_games(self, df):
         """
-        Flags valid games for each player-week-team by merging with team events.
-        Returns a DataFrame with is_valid_game column.
+        Flags valid games and enriches with game meta (UTC + ET timestamps, opponent, home/away).
+        NOTE: Does NOT add GameKey and does NOT remap SeasonType/game_type.
         """
         events_df = self.team_events[[
             'game_id',
             'season',
+            'game_type',  # SeasonType equivalent (leave as-is)
             'week',
             'team',
+            'opponent',
+            'is_home',
             'datetime'
         ]].rename(columns={'datetime': 'game_datetime'})
+
+        # base flags
         events_df['is_valid_game'] = True
-        df = df.merge(events_df, how='left', on=[
-            'season',
-            'week',
-            'team'
-        ])
+
+        # Ensure timezone-aware UTC
+        events_df['game_datetime'] = pd.to_datetime(events_df['game_datetime'], utc=True)
+
+        # ET conversions
+        game_dt_et = events_df['game_datetime'].dt.tz_convert('America/New_York')
+        events_df['game_datetime_et'] = game_dt_et
+        events_df['game_date'] = game_dt_et.dt.tz_localize(None)  # naive ET
+        events_df['day'] = game_dt_et.dt.date
+
+        # HOME/AWAY
+        events_df['home_or_away'] = np.where(events_df['is_home'], 'HOME', 'AWAY')
+
+        # Simple game-over heuristic (6h after kickoff)
+        now_utc = pd.Timestamp.now(tz='UTC')
+        events_df['is_game_over'] = now_utc >= (events_df['game_datetime'] + pd.Timedelta(hours=6))
+
+        # We keep game_type as-is and add meta; drop is_home (we expose home_or_away)
+        events_df = events_df.drop(columns=['is_home'])
+
+        # Merge
+        df = df.merge(
+            events_df,
+            how='left',
+            on=['season', 'week', 'team']
+        )
         return df
 
     def add_injuries(self, df):
@@ -404,7 +508,7 @@ class WeeklyPlayer:
         df['injury_report_date_modified'] = pd.to_datetime(df.injury_report_date_modified)
         df['pre_kickoff_injury_designation'] = df['game_datetime'] > df['injury_report_date_modified']
         ## Drop for now until we setup injury type
-        df = df.drop(columns=['injury_report_date_modified', 'practice_status', 'practice_primary_injury', 'practice_secondary_injury','report_primary_injury', 'report_secondary_injury'])
+        df = df.drop(columns=['injury_report_date_modified', 'practice_status', 'practice_primary_injury', 'practice_secondary_injury', 'report_secondary_injury'])
 
         ### Need to clean this up and make injury type but for now this will do
 
@@ -412,38 +516,74 @@ class WeeklyPlayer:
 
     def transform_status(self, df):
         """
-        Sets a status for each player-week (PLAYED, INJURED, ROSTERED, FREE_AGENT, RETIRED, NO_GAME).
-        Returns a DataFrame with playerverse_status column. Allows for retirement, coming back from retirement, status is always captured for players for every week
+        Sets a status for each player-week (PLAYED, INJURED, ROSTERED, FREE_AGENT, RETIRED, NO_GAME),
+        and computes robust fallback flags for started/played/activation plus snap confirmation.
         """
-        ## status (PLAYED, INJURED, ROSTERED, FREE_AGENT, RETIRED)
+        df = df.copy()
 
-        ## Create default status
+        # default
         df['playerverse_status'] = 'NONE'
-        ## Create known statuses for overrides
 
-        ## If there is no game_id associated with the player default them to NO_GAME (can be overrided by RETIRED, FREE_AGENT)
+        # Normalize report_status just for logic (keeps your column name)
+        if 'report_status' in df.columns:
+            df['report_status'] = df['report_status'].astype('string').str.upper()
+
+        # Declared inactive and activation
+        df['pre_kickoff_injury_designation'] = df['pre_kickoff_injury_designation'].fillna(False)
+        df['declared_inactive'] = (
+                df['status'].eq('INA') |
+                (df['report_status'].eq('OUT') & df['pre_kickoff_injury_designation'])
+        )
+
+        df['activated'] = (df['status'].isin(['ACT', 'RES']) & (~df['declared_inactive']))
+
+        # Played fallback: any snaps > 0
+        snaps_any = df[['offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played']].fillna(0).sum(axis=1) > 0
+        df['played'] = df['played'].fillna(False) | snaps_any
+
+        # Starter fallback: 100% of unit snaps (common QB/OL/defenders); keep your 'starter' column name
+        started_fallback = (
+                (df['offensive_snaps_played'].notna() & df['total_offensive_snaps'].notna() &
+                 (df['offensive_snaps_played'] == df['total_offensive_snaps'])) |
+                (df['defense_snaps_played'].notna() & df['total_defensive_snaps'].notna() &
+                 (df['defense_snaps_played'] == df['total_defensive_snaps']))
+        )
+        df['starter'] = df['starter'].fillna(False) | started_fallback.fillna(False)
+
+        # Snap counts confirmed after game time + some buffer (10h)
+        if 'game_datetime' in df.columns:
+            now_utc = pd.Timestamp.now(tz='UTC')
+            df['snap_counts_confirmed'] = (
+                    df[['total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps']].notna().any(axis=1) &
+                    (now_utc >= pd.to_datetime(df['game_datetime'], utc=True) + pd.Timedelta(hours=10))
+            )
+        else:
+            df['snap_counts_confirmed'] = False
+
+        # --- Your original status machine w/ minimal changes, using the new booleans where appropriate ---
         df.loc[((df['playerverse_status'] == 'NONE') & (df['game_id'].isnull())), 'playerverse_status'] = 'NO_GAME'
-        ## If the player has the status of RET then they are retired
-        df.loc[((df['status'] == 'RET')), 'playerverse_status'] = 'RETIRED'
-        ## If the player has the report_status of OUT then they are injured
-        df.loc[(((df['report_status'] == 'Out') & (df['injury_designation'] == True))), 'playerverse_status'] = 'INJURED'
-        df.loc[((df['status'].isin(['INA']))), 'playerverse_status'] = 'INJURED'
+        df.loc[(df['status'] == 'RET'), 'playerverse_status'] = 'RETIRED'
 
-        df.loc[((df['status'].isin(['ACT','RES']) )), 'playerverse_status'] = 'ROSTERED' # leaving like this in case I want to split out status
+        # Prefer declared_inactive first (pre-kick OUT or roster INA)
+        df.loc[df['declared_inactive'], 'playerverse_status'] = 'INJURED'
+        df.loc[(df['status'].isin(['ACT', 'RES'])), 'playerverse_status'] = 'ROSTERED'
 
-        ## If the player has stats then they played
-        df.loc[((df['played'] == True)), 'playerverse_status'] = 'PLAYED'
-        df.loc[((df['playerverse_status'] == 'NONE') & (df['status'].isin(['ACT','RES']) )), 'playerverse_status'] = 'ROSTERED' # leaving like this in case I want to split out status
+        # Played overrides rostered/injured if they actually took the field
+        df.loc[(df['played'] == True), 'playerverse_status'] = 'PLAYED'
+
+        # Your fallbacks
+        df.loc[((df['playerverse_status'] == 'NONE') & (df['status'].isin(['ACT', 'RES']))), 'playerverse_status'] = 'ROSTERED'
         df.loc[((df['playerverse_status'] == 'NONE') & (df['rostered'] == True)), 'playerverse_status'] = 'ROSTERED'
-        df.loc[((df['playerverse_status'] == 'NONE') | (df['status']=='CUT')), 'playerverse_status'] = 'FREE_AGENT'
-        return df[df.playerverse_status!='NO_GAME'].copy()
+        df.loc[((df['playerverse_status'] == 'NONE') | (df['status'] == 'CUT')), 'playerverse_status'] = 'FREE_AGENT'
+
+        # Drop no-game rows like you already do
+        return df[df.playerverse_status != 'NO_GAME'].copy()
 
     def add_event_qb_starters(self, df):
         """
         Flags QBs who started games using team events.
         Returns a DataFrame with starter flags for QBs.
         """
-
         starters_df = self.team_events[[
             'season',
             'week',
@@ -452,17 +592,21 @@ class WeeklyPlayer:
         ]].rename(columns={'qb_id': 'player_id'})
         starters_df['events_qbs_played'] = True
         starters_df['events_qbs_starter'] = True
+
         df = df.merge(starters_df, how='left', on=[
             'player_id',
             'season',
             'week',
             'team'
-        ]
-        )
-        # df['played'] = df['played'].fillna(df['events_qbs_played'])
-        df = df.drop(columns=['events_qbs_played'])
+        ])
+
+        # ensure column exists
+        if 'starter' not in df.columns:
+            df['starter'] = pd.NA
+
+        # fill starter only where missing
         df['starter'] = df['starter'].fillna(df['events_qbs_starter'])
-        df = df.drop(columns=['events_qbs_starter'])
+        df = df.drop(columns=['events_qbs_played', 'events_qbs_starter'])
         return df
 
 
