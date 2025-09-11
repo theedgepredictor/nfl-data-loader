@@ -81,7 +81,8 @@ STATE_NUM_COLS = [
     'activated', 'declared_inactive', 'starter', 'played',
     'offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played',
     'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps',
-    'offensive_snap_share', 'defensive_snap_share', 'st_snap_share'
+'depth_chart_rank',
+    #'offensive_snap_share', 'defensive_snap_share', 'st_snap_share'
 ]
 
 
@@ -243,7 +244,7 @@ class WeeklyBoxscoreComponent:
         return {
             "games": schedule,
             "player_stats": player_stats,
-            "player_state": self._prepare_state_features(player_state),
+            "player_state": player_state,
         }
 
     # ---------- Core builders ----------
@@ -254,29 +255,18 @@ class WeeklyBoxscoreComponent:
         # Ensure needed columns exist (robust to partial data)
         for c in ['offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played',
                   'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps',
-                  'activated', 'declared_inactive', 'starter', 'played']:
+                  'activated', 'declared_inactive', 'starter', 'played','depth_chart_rank',]:
             if c not in s.columns:
                 s[c] = pd.NA
-
-        # snap shares (safe div)
-        def _share(n, d):
-            n = pd.to_numeric(s[n], errors='coerce')
-            d = pd.to_numeric(s[d], errors='coerce').replace(0, np.nan)
-            return (n / d).astype(float)
-
-        s['offensive_snap_share'] = _share('offensive_snaps_played', 'total_offensive_snaps')
-        s['defensive_snap_share'] = _share('defense_snaps_played', 'total_defensive_snaps')
-        s['st_snap_share'] = _share('st_snaps_played', 'total_st_snaps')
 
         # cast booleans to 0/1 for aggregation
         for b in ['activated', 'declared_inactive', 'starter', 'played']:
             s[b] = s[b].fillna(False).astype(int)
 
-        return s[['season', 'week', 'team', 'player_id', 'position', 'position_group'] +
+        return s[['season', 'week', 'team', 'player_id', 'position', 'position_group','depth_chart_position'] +
                  ['activated', 'declared_inactive', 'starter', 'played',
                   'offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played',
-                  'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps',
-                  'offensive_snap_share', 'defensive_snap_share', 'st_snap_share']]
+                  'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps','depth_chart_rank',]]
 
     def _apply_kicker_scoring(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
@@ -306,10 +296,10 @@ class WeeklyBoxscoreComponent:
         # ----- MERGE PLAYER STATE WHEN IN PLAYER MODE -----
         if stat_mode == "player":
             # bring state on the same keys you already use
-            state = self.db['player_state'].copy()
+            state = self._prepare_state_features(self.db['player_state']).copy()
             df = df.merge(
                 state,
-                on=['season', 'week', 'team', 'player_id', 'position', 'position_group'],
+                on=['season', 'week', 'team', 'player_id', 'position', 'position_group','depth_chart_position'],
                 how='left'
             )
 

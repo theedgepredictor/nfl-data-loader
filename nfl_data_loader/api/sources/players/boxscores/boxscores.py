@@ -41,7 +41,7 @@ def collect_weekly_espn_player_stats(season, week=None, season_type=None,  group
     """
     if group in ['def', 'kicking']:
         group = '_' + group
-    data = pd.read_parquet(f'https://github.com/nflverse/nflverse-data/releases/download/player_stats/player_stats{group}.parquet')
+    data = pd.read_parquet(f'https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{season}.parquet')
     if week is not None:
         data = data[((data.season < season) | ((data.season == season) & (data.week <= week)))].copy()
     else:
@@ -59,7 +59,7 @@ def collect_weekly_espn_player_stats(season, week=None, season_type=None,  group
      'player_display_name','headshot_url',])
 
 if __name__ == '__main__':
-    df = collect_weekly_player_stats(2024, season_type=None)
+    df = collect_weekly_espn_player_stats(2025, season_type=None)
     df
 
 
