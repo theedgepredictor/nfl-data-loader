@@ -21,7 +21,12 @@ def calculate_ranks(df, group_by_col, rank_cols_methods):
     # Calculate ranks for each column based on its corresponding method
     for col, method in rank_cols_methods.items():
         # Rank for each column based on its specific method
-        rank_col_df = df.groupby(group_by_col, as_index=False)[col].rank(method=method, ascending=(method == 'min')).astype(int)
+        rank_col_series = df.groupby(group_by_col, as_index=False)[col].rank(
+            method=method, ascending=(method == 'min')
+        )
+        # Use pandas nullable integer dtype so NA values are preserved instead of raising
+        # when attempting to cast floats with NaN to a numpy int dtype.
+        rank_col_df = rank_col_series.astype("Int64")
         rank_df_list.append(rank_col_df)  # Keep only the rank column
 
     # Combine all rank columns
