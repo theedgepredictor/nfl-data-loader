@@ -356,7 +356,11 @@ class WeeklyPlayer:
         ]].rename(columns={'qb_id': 'player_id'})
         qb_starters_df['starter'] = True
 
-        starters_df = starters_df.drop(columns=['played']).merge(starter_ids, how='inner', on=['espn_id', 'season', 'week', 'team'])
+        starters_df = starters_df.drop(columns=['played']).merge(starter_ids, how='left', on=['espn_id', 'season', 'week', 'team'])
+        # Players with game stats but no roster row that week get their id from the player list
+        by_espn = players.dropna(subset=['espn_id', 'player_id']).drop_duplicates('espn_id').set_index('espn_id')['player_id']
+        starters_df['player_id'] = starters_df['player_id'].fillna(starters_df['espn_id'].map(by_espn))
+        starters_df = starters_df.dropna(subset=['player_id'])
         starters_df = pd.concat([qb_starters_df, starters_df.drop(columns=['espn_id'])], axis=0).drop_duplicates(['player_id', 'season', 'week', 'team'], keep='first').reset_index(drop=True)
 
         rosters_df = rosters_df.merge(starters_df, how='left', on=[

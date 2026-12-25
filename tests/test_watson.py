@@ -46,7 +46,9 @@ def test_merge_keeps_every_projection_and_survives_parquet(ids, tmp_path):
         assert df[df.season == 2026][watson_values].isna().all().all()
 
         df.to_parquet(tmp_path / 'f.parquet')
-        assert len(read_parquet(tmp_path / 'f.parquet')) == projected
+        saved = read_parquet(tmp_path / 'f.parquet')
+        assert len(saved) == projected
+        assert not saved.duplicated(KEYS).any()
 
     assert alone_2025.breakout_likelihood.notna().any()
     kept = both[both.season == 2025].reset_index(drop=True)

@@ -55,8 +55,15 @@ def test_other_failures_raise(ids, web):
         source.get_starters(2024)
 
 
+def test_fallback_without_a_roster_file(ids, web, monkeypatch):
+    web[ESPN_ROSTERS] = 404
+    monkeypatch.setattr(source, 'collect_roster', lambda season: pd.DataFrame())
+    assert source.get_starters(2024).set_index('espn_id').starter[LINEBACKER]
+
+
+@pytest.mark.parametrize('stats_only', [False, True])
 @pytest.mark.parametrize('espn_file_status', [None, 404])
-def test_starter_flag_survives_state(ids, web, monkeypatch, players, rosters, espn_file_status):
+def test_starter_flag_survives_state(ids, web, monkeypatch, players, rosters, espn_file_status, stats_only):
     if espn_file_status:
         web[ESPN_ROSTERS] = espn_file_status
     no_stats = pd.DataFrame(columns=['player_id', 'season', 'week', 'recent_team', 'high_pos_group',
@@ -67,17 +74,25 @@ def test_starter_flag_survives_state(ids, web, monkeypatch, players, rosters, es
                             'practice_status': None, 'date_modified': pd.Timestamp('2024-09-01', tz='UTC')}])
     depth = pd.DataFrame(columns=['player_id', 'season', 'week', 'team', 'depth_chart_position',
                                   'depth_chart_rank', 'depth_formation'])
+    stats = no_stats
+    weekly_rosters = rosters
+    if stats_only:  # in the defensive stats but on no weekly roster
+        row = rosters[rosters.espn_id == LINEBACKER]
+        stats = row[['player_id', 'season', 'week', 'team', 'high_pos_group', 'position_group', 'position', 'status']]
+        stats = stats.rename(columns={'team': 'recent_team'})
+        weekly_rosters = rosters[rosters.espn_id != LINEBACKER]
     monkeypatch.setattr(state, 'collect_players', lambda: players.copy())
-    monkeypatch.setattr(state, 'collect_roster', lambda season: rosters.copy())
+    monkeypatch.setattr(state, 'collect_roster', lambda season: weekly_rosters.copy())
     monkeypatch.setattr(state, 'collect_injuries', lambda season: injury.copy())
     monkeypatch.setattr(state, 'collect_depth_chart', lambda season: depth.copy())
-    monkeypatch.setattr(state, 'collect_weekly_espn_player_stats', lambda *a, group='off', **k: no_stats.rename(columns={} if group == 'off' else {'recent_team': 'team'}))
+    monkeypatch.setattr(state, 'collect_weekly_espn_player_stats', lambda *a, group='off', **k: (no_stats if group == 'off' else stats.rename(columns={'recent_team': 'team'})).copy())
 
     df = state.WeeklyPlayer([2024]).run_pipeline()
 
     snaps = read_parquet(SAMPLES / 'snap_counts_2024.parquet')
-    linebacker = df[df.espn_id == LINEBACKER].iloc[0]
-    assert linebacker.defense_snaps_played < linebacker.total_defensive_snaps  # not the 100% rule
+    linebacker = df[df.player_id == players.set_index('espn_id').player_id[LINEBACKER]].iloc[0]
+    if not stats_only:  # stats rows carry no pfr_id, so no snaps
+        assert linebacker.defense_snaps_played < linebacker.total_defensive_snaps  # not the 100% rule
     assert linebacker.starter
     assert df[df.espn_id == SPECIAL_TEAMS_ONLY].starter.tolist() == [False]
     assert len(df) <= len(snaps)
