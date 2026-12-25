@@ -61,6 +61,14 @@ def test_fallback_without_a_roster_file(ids, web, monkeypatch):
     assert source.get_starters(2024).set_index('espn_id').starter[LINEBACKER]
 
 
+def test_roster_stand_in_when_this_season_has_no_file(web, monkeypatch):
+    player = {'player_id': '00-1', 'espn_id': '1', 'pfr_id': 'A', 'birth_date': '2000-01-01', 'position': 'LB',
+              'latest_team': 'KC', 'status_abbr': 'A', 'status': 'ACT', 'years_of_experience': 2,
+              'jersey_number': 5, 'name': 'A Player'}
+    monkeypatch.setattr(source, 'collect_players', lambda: pd.DataFrame([player]))
+    assert source.collect_roster(source.find_year_for_season()).espn_id.tolist() == ['1']
+
+
 @pytest.mark.parametrize('stats_only', [False, True])
 @pytest.mark.parametrize('espn_file_status', [None, 404])
 def test_starter_flag_survives_state(ids, web, monkeypatch, players, rosters, espn_file_status, stats_only):
