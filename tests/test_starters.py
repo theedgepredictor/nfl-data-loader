@@ -81,3 +81,24 @@ def test_starter_flag_survives_state(ids, web, monkeypatch, players, rosters, es
     assert linebacker.starter
     assert df[df.espn_id == SPECIAL_TEAMS_ONLY].starter.tolist() == [False]
     assert len(df) <= len(snaps)
+
+
+def test_injuries_with_and_without_report_dates():
+    def injury(player_id, season, **extra):
+        return {'player_id': player_id, 'season': season, 'team': 'KC', 'week': 1, 'report_primary_injury': 'Knee',
+                'report_secondary_injury': None, 'report_status': 'Out', 'practice_primary_injury': None,
+                'practice_secondary_injury': None, 'practice_status': None, **extra}
+
+    dated = pd.DataFrame([injury('early', 2024, date_modified=pd.Timestamp('2024-09-01', tz='UTC')),
+                          injury('late', 2024, date_modified=pd.Timestamp('2024-09-09', tz='UTC'))])
+    undated = pd.DataFrame([injury('undated', 2025)])
+    weeks = pd.DataFrame([(p, s, 'KC', 1, pd.Timestamp(f'{s}-09-05 20:00', tz='UTC'))
+                          for p, s in [('early', 2024), ('late', 2024), ('undated', 2025), ('healthy', 2025)]],
+                         columns=['player_id', 'season', 'team', 'week', 'game_datetime'])
+    expected = {'early': True, 'late': False, 'undated': True, 'healthy': False}
+
+    for injuries in (dated, undated, pd.concat([dated, undated])):
+        component = object.__new__(state.WeeklyPlayer)
+        component.db = {'injuries': injuries}
+        flags = component.add_injuries(weeks.copy()).set_index('player_id').pre_kickoff_injury_designation
+        assert flags.to_dict() == {p: v and p in set(injuries.player_id) for p, v in expected.items()}
