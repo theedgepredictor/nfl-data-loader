@@ -126,7 +126,8 @@ def _starters_from_snaps(season):
     keys = ['game_id', 'season', 'game_type', 'week', 'team']
     # Season rosters first, the all-time player list fills the ids they lack
     columns = ['player_id', 'pfr_id', 'espn_id']
-    ids = pd.concat([collect_roster(season)[columns], collect_players()[columns]], ignore_index=True)
+    # reindex: collect_roster returns a table with no columns when a past season's file cannot be read
+    ids = pd.concat([collect_roster(season).reindex(columns=columns), collect_players()[columns]], ignore_index=True)
     ids['espn_id'] = pd.to_numeric(ids['espn_id'], errors='coerce').astype('Int64')
     ids = ids[ids.espn_id.notnull()]
 
