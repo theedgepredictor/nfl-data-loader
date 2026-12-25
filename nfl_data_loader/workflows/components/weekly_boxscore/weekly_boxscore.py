@@ -10,6 +10,7 @@ from nfl_data_loader.api.sources.players.adv.fantasy.projections import get_play
 from nfl_data_loader.api.sources.players.boxscores.boxscores import collect_weekly_player_stats
 from nfl_data_loader.schemas.players.position import POSITION_MAPPER
 from nfl_data_loader.utils.formatters.general import df_rename_shift, df_rename_exavg, df_rename_fold
+from nfl_data_loader.workflows.components.players.state import WeeklyPlayer
 from nfl_data_loader.workflows.transforms.general.averages import ensure_sorted_index, _shift_group, dynamic_window_all_attrs
 from nfl_data_loader.workflows.transforms.general.general import _calculate_raw_passer_value, _calculate_passer_rating
 
@@ -76,6 +77,14 @@ ENGINEERED_COLS = [
 'net_passing_yards', 'total_plays', 'total_yards', 'total_fumbles', 'total_fumbles_lost', 'total_turnovers', 'total_touchdowns', 'total_first_downs', 'yards_per_pass_attempt', 'completion_percentage', 'sack_rate', 'fantasy_points_half_ppr', 'yards_per_rush_attempt', 'touchdown_per_play', 'yards_per_play', 'fantasy_point_per_play', 'air_yards_per_pass_attempt', 'VALUE_ELO', 'passer_rating'
 ]
 
+STATE_NUM_COLS = [
+    'activated', 'declared_inactive', 'starter', 'played',
+    'offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played',
+    'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps',
+'depth_chart_rank',
+    #'offensive_snap_share', 'defensive_snap_share', 'st_snap_share'
+]
+
 
 # -----------------------------
 # Utilities
@@ -121,18 +130,6 @@ def _normalize_core_columns(df: pd.DataFrame) -> pd.DataFrame:
     Adds sane defaults if missing.
     """
     df = df.copy()
-
-    # sacks / sack yards
-    if "sacks" not in df.columns:
-        df["sacks"] = _g(df, "sacks_suffered").values
-    if "sack_yards" not in df.columns:
-        df["sack_yards"] = _g(df, "sack_yards_lost").values
-
-    # interceptions (passing)
-    if "interceptions" not in df.columns:
-        df["interceptions"] = _g(df, "passing_interceptions").values
-    if "passing_interceptions" not in df.columns:
-        df["passing_interceptions"] = _g(df, "interceptions").values
 
     # convenience: completions/attempts exist in most sources
     for c in ["completions","attempts","passing_yards","passing_tds"]:
@@ -197,59 +194,6 @@ def _derive_boxscore_metrics(df: pd.DataFrame, mode) -> pd.DataFrame:
     return df
 
 
-def _map_projection_columns_to_boxscore(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Create boxscore-like columns from the projections dataframe.
-    Only sets columns where a mapping is obvious; others default to 0.
-    """
-    if df.shape[0] == 0:
-        return df
-    df = df.copy()
-    colmap = {
-        # Passing
-        "projected_passing_attempts": "attempts",
-        "projected_passing_completions": "completions",
-        "projected_passing_yards": "passing_yards",
-        "projected_passing_touchdowns": "passing_tds",
-        "projected_passing_interceptions": "interceptions",
-        #"projected_passing_completion_percentage": "completion_percentage",
-        # Rushing
-        "projected_rushing_attempts": "carries",
-        "projected_rushing_yards": "rushing_yards",
-        "projected_rushing_touchdowns": "rushing_tds",
-        "projected_rushing2_pt_conversions": "rushing_2pt_conversions",
-        # Receiving
-        "projected_receiving_receptions": "receptions",
-        "projected_receiving_targets": "targets",
-        "projected_receiving_yards": "receiving_yards",
-        "projected_receiving_touchdowns": "receiving_tds",
-        "projected_receiving2_pt_conversions": "receiving_2pt_conversions",
-        # Kicking / ST
-        "projected_made_extra_points": "pat_made",
-        "projected_attempted_extra_points": "pat_att",
-        "projected_missed_extra_points": "pat_missed",
-        "projected_made_field_goals": "fg_made",
-        "projected_attempted_field_goals": "fg_att",
-        "projected_missed_field_goals": "fg_missed",
-        "projected_made_field_goals_from50_plus": "fg_made_50_59",  # 60+ not always split
-        "projected_made_field_goals_from40_to49": "fg_made_40_49",
-        "projected_made_field_goals_from_under40": "fg_made_30_39",  # approx bucket
-        # Engineered
-
-    }
-    for src, tgt in colmap.items():
-        if src in df.columns:
-            df[tgt] = _to_num(df[src])
-        else:
-            if tgt not in df.columns:
-                df[tgt] = 0.0
-
-    # Fantasy points are already provided as 'projected_points'
-    df["fantasy_points_ppr"] = df["projected_points"].fillna(0) + df["receptions"].fillna(0) * 0.5
-    df["fantasy_points"] = df["projected_points"].fillna(0) - df["receptions"].fillna(0) * 0.5
-    return df
-
-
 # -----------------------------
 # Core dataclasses
 # -----------------------------
@@ -283,7 +227,6 @@ class WeeklyBoxscoreComponent:
         self.load_seasons = load_seasons
         self.season_type = season_type
         self.db = self.extract()
-        self.skill_groups = ["quarterback", "o_pass", "o_rush", "o_te"]  # not strictly required but kept
         self.collections = {}
 
     # ---------- Extraction ----------
@@ -295,20 +238,35 @@ class WeeklyBoxscoreComponent:
             collect_weekly_player_stats(season, season_type=self.season_type)
             for season in self.load_seasons
         ], ignore_index=True)
-
-        projections = pd.concat([
-            get_player_fantasy_projections(season, mode = "weekly", group = "All",
-                        score_mode= "HALF")
-            for season in self.load_seasons
-        ], ignore_index=True)
+        wp = WeeklyPlayer(self.load_seasons, self.season_type)
+        player_state = wp.run_pipeline()
 
         return {
             "games": schedule,
             "player_stats": player_stats,
-            "projections": _map_projection_columns_to_boxscore(projections)
+            "player_state": player_state,
         }
 
     # ---------- Core builders ----------
+
+    def _prepare_state_features(self, s: pd.DataFrame) -> pd.DataFrame:
+        s = s.copy()
+
+        # Ensure needed columns exist (robust to partial data)
+        for c in ['offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played',
+                  'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps',
+                  'activated', 'declared_inactive', 'starter', 'played','depth_chart_rank',]:
+            if c not in s.columns:
+                s[c] = pd.NA
+
+        # cast booleans to 0/1 for aggregation
+        for b in ['activated', 'declared_inactive', 'starter', 'played']:
+            s[b] = s[b].fillna(False).astype(int)
+
+        return s[['season', 'week', 'team', 'player_id', 'position', 'position_group','depth_chart_position'] +
+                 ['activated', 'declared_inactive', 'starter', 'played',
+                  'offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played',
+                  'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps','depth_chart_rank',]]
 
     def _apply_kicker_scoring(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
@@ -319,30 +277,7 @@ class WeeklyBoxscoreComponent:
                 df.loc[mask_k, "fantasy_points_ppr"] = df.loc[mask_k, "fantasy_points"]
         return df
 
-    def _expand_schedule_team_rows_opp(self,df) -> pd.DataFrame:
-        """season, week, team, opponent for REG games across seasons."""
-        sched = self.db['games'].copy()
-        sched = sched[sched["season"].isin(self.load_seasons)].copy()
-        sched = sched[sched["game_type"] == "REG"].copy()
-        home = sched[["season", "week", "home_team", "away_team"]].rename(
-            columns={"home_team": "team", "away_team": "opponent"})
-        away = sched[["season", "week", "home_team", "away_team"]].rename(
-            columns={"away_team": "team", "home_team": "opponent"})
-        out = pd.concat([home, away], ignore_index=True)
-
-        out["week"] = out["week"].astype(int)
-        out = out.sort_values(["season", "week", "team"]).reset_index(drop=True)
-        return df.merge(
-                out.rename(columns={"opponent":"opponent_team"}),
-                on=["season","week","team"],
-                how="left"
-            )
-
-    def _projected_to_actual_format(self, df):
-        df = self._expand_schedule_team_rows_opp(df)
-
-
-    def make_stat_collection(self, stat_mode: str, projected=False) -> pd.DataFrame:
+    def make_stat_collection(self, stat_mode: str) -> pd.DataFrame:
         """
         Build weekly aggregates for a specific mode:
           - 'team'                     → groupby ['season','week','team']
@@ -351,16 +286,25 @@ class WeeklyBoxscoreComponent:
           - 'opponent_player_group'    → groupby ['season','week','opponent_team','position_group'] (→ team)
           - 'player'                   → groupby ['season','week','player_id','position','team']
         """
-        if projected:
-            df = self.db["projections"].copy()
-            df['position_group'] = df['position'].map(POSITION_MAPPER)
-            df = self._expand_schedule_team_rows_opp(df)
-        else:
-            df = self.db["player_stats"].copy()
-            df = _normalize_core_columns(df)
-            df = self._apply_kicker_scoring(df)
 
-        numeric_cols_present = [c for c in ALL_NUM_COLS +(ENGINEERED_COLS if projected else []) if c in df.columns]
+        df = self.db["player_stats"].copy()
+        df = _normalize_core_columns(df)
+        df = self._apply_kicker_scoring(df)
+
+        numeric_cols_present = [c for c in ALL_NUM_COLS if c in df.columns]
+
+        # ----- MERGE PLAYER STATE WHEN IN PLAYER MODE -----
+        if stat_mode == "player":
+            # bring state on the same keys you already use
+            state = self._prepare_state_features(self.db['player_state']).copy()
+            df = df.merge(
+                state,
+                on=['season', 'week', 'team', 'player_id', 'position', 'position_group','depth_chart_position'],
+                how='left'
+            )
+
+            # actual, per-game state columns are numeric so we can aggregate later
+            numeric_cols_present += [c for c in STATE_NUM_COLS if c in df.columns]
 
         if stat_mode in ["team", "opponent"]:
             key = "team" if stat_mode == "team" else "opponent_team"
@@ -374,6 +318,13 @@ class WeeklyBoxscoreComponent:
 
             agg = agg.merge(cnt, on=gcols, how="left")
             agg = agg.rename(columns={key: "team"})
+            # keep schema consistent: add state columns as NA
+            for c in ['activated', 'declared_inactive', 'starter', 'played',
+                      'offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played',
+                      'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps',
+                      'offensive_snap_share', 'defensive_snap_share', 'st_snap_share']:
+                if c not in agg.columns:
+                    agg[c] = pd.NA
         elif stat_mode in ["player_group", "opponent_player_group"]:
             key = "team" if stat_mode == "player_group" else "opponent_team"
             gcols = ["season", "week", key, "position_group"]
@@ -385,6 +336,13 @@ class WeeklyBoxscoreComponent:
 
             agg = agg.merge(cnt, on=gcols, how="left")
             agg = agg.rename(columns={key: "team"})
+            # keep schema consistent: add state columns as NA
+            for c in ['activated', 'declared_inactive', 'starter', 'played',
+                      'offensive_snaps_played', 'defense_snaps_played', 'st_snaps_played',
+                      'total_offensive_snaps', 'total_defensive_snaps', 'total_st_snaps',
+                      'offensive_snap_share', 'defensive_snap_share', 'st_snap_share']:
+                if c not in agg.columns:
+                    agg[c] = pd.NA
         elif stat_mode == "player":
             # keep identity columns on the groupby to preserve metadata
             gcols = ["season", "week", "player_id", "position", "team"]
@@ -392,9 +350,8 @@ class WeeklyBoxscoreComponent:
         else:
             raise ValueError(f"Unknown stat_mode: {stat_mode}")
 
-        if not projected:
-            agg = _normalize_core_columns(agg)
-            agg = _derive_boxscore_metrics(agg, mode= 'Team' if stat_mode in ["team", "opponent"] else 'Player')
+        agg = _normalize_core_columns(agg)
+        agg = _derive_boxscore_metrics(agg, mode= 'Team' if stat_mode in ["team", "opponent"] else 'Player')
         return agg
 
     # ---------- Dynamic aggregations ----------
@@ -453,100 +410,6 @@ class WeeklyBoxscoreComponent:
             shifted = shifted.rename(columns={'player_id': entity_cols})
 
         return shifted
-    
-    def _fold_for_exavg(self, team, opponent, mode='Team'):
-        if mode == 'Team':
-            filters = [ "season", "week"]
-            entity_cols = ['team']
-            keys = filters + entity_cols
-        elif mode == 'PlayerGroup':
-            filters = [ "season", "week"]
-            entity_cols = ['team','position_group']
-            keys = filters + entity_cols
-        else:
-            raise Exception('Not valid')
-
-        away_merge_cols = [f"away_{i}" if i == 'team' else i for i in entity_cols]
-        home_merge_cols = [f"home_{i}" if i == 'team' else i for i in entity_cols]
-
-        game_features_df = self.db['games'][['home_team','away_team', 'season', 'week','home_score','away_score']]
-
-        # symmetrical columns are passed in offensive
-        offensive_cols = PASSING_COLS + RUSHING_COLS + RECEIVING_COLS + FANTASY_COLS + KICKING_COLS + ENGINEERED_COLS + ([] if mode == 'Player' else ['n_players'])
-        defensive_cols = DEF_COLS + ST_COLS
-
-        team_features_df = pd.merge(
-            team[keys + offensive_cols + defensive_cols],
-            opponent[keys + offensive_cols + defensive_cols],
-            on=keys,
-            suffixes=('_offense', '_defense')
-        )
-
-        df = game_features_df.merge(
-            team_features_df.rename(columns={'team': 'home_team'}),
-            on=['home_team']+filters, ### Join to event ['home_team', 'away_team']
-            how='left'
-        ).merge(
-            team_features_df.rename(columns={'team': 'away_team'}),
-            on=away_merge_cols+filters, ### Join to specific entity filter
-            how='left',
-            suffixes=('_home', '_away')
-        )
-
-        # Suffix to prefix
-        df.columns = [
-            'home_' + col.replace('_home', '') if '_home' in col and 'actual_' not in col else
-            'away_' + col.replace('_away', '') if '_away' in col and 'actual_' not in col else
-            col
-            for col in df.columns
-        ]
-
-        df = df.dropna(subset=['home_score', 'away_score'])
-
-        inference_df = game_features_df[((game_features_df.home_score.isnull()) & (game_features_df.away_score.isnull()))].copy()
-        latest_epa = team_features_df.groupby(entity_cols).nth(-1).drop(columns=filters)
-
-        inference_df = inference_df.merge(
-            latest_epa.rename(columns={'team': 'home_team'}),
-            on=['home_team'], ### Join to event ['home_team', 'away_team']
-            how='left'
-        ).merge(
-            latest_epa.rename(columns={'team': 'away_team'}),
-            on=away_merge_cols, ### Join to specific entity filter
-            how='left',
-            suffixes=('_home', '_away')
-        )
-
-        # Suffix to prefix
-        inference_df.columns = [
-            'home_' + col.replace('_home', '') if '_home' in col and 'actual_' not in col else
-            'away_' + col.replace('_away', '') if '_away' in col and 'actual_' not in col else
-            col
-            for col in inference_df.columns
-        ]
-
-        df = pd.concat([df, inference_df])
-
-        columns_for_base = filters + home_merge_cols + away_merge_cols
-
-        columns_for_shift = ['is_home'] + list(team_features_df.columns)
-
-        base_dataset_df = df[columns_for_base].copy()
-        shifted_df = df_rename_shift(df)[columns_for_shift]
-
-        #### Rename for Expected Average
-        t1_cols = [i for i in shifted_df.columns if '_offense' in i and (i not in keys) and i.replace('home_', '') in columns_for_shift]
-        t2_cols = [i for i in shifted_df.columns if '_defense' in i and (i not in keys) and i.replace('away_', '') in columns_for_shift]
-
-        #### Apply Expected Average
-        expected_features_df = df_rename_exavg(shifted_df, '_offense', '_defense', t1_cols=t1_cols, t2_cols=t2_cols)
-
-        #### Fold base from away and home into team
-        folded_dataset_df = base_dataset_df.copy()
-        folded_dataset_df = df_rename_fold(folded_dataset_df, 'away_', 'home_')
-        folded_dataset_df = pd.merge(folded_dataset_df, expected_features_df, on=keys, how='left')
-        folded_dataset_df.columns = [i.replace('exavg_','') for i in folded_dataset_df.columns]
-        return folded_dataset_df.drop(columns=['is_home'])
 
     def _add_dynamic_aggregations_future(self, team_features_df, entities, filters):
         game_features_df = df_rename_fold(self.db['games'][['home_team','away_team', 'season', 'week','home_score','away_score']], 'home_','away_')
@@ -573,7 +436,7 @@ class WeeklyBoxscoreComponent:
         """
         if attrs is None:
             # choose numeric attr columns that exist
-            attrs = [c for c in ALL_NUM_COLS+ENGINEERED_COLS + ([] if mode == 'Player' else ['n_players']) if c in base_df.columns]
+            attrs = [c for c in ALL_NUM_COLS+ENGINEERED_COLS+STATE_NUM_COLS  + ([] if mode == 'Player' else ['n_players']) if c in base_df.columns]
 
         if aggs is None:
             aggs = ["season_avg", "season_total", "form", "career_avg", "last"]
@@ -648,7 +511,6 @@ class WeeklyBoxscoreComponent:
         opp_aggs = self.make_dynamic_aggregations(opp_weekly, mode=mode, aggs=team_agg_types)
 
         avg_collections = {}
-        expected_collections = {}
         for agg_name, off_df in team_aggs.items():
             # merge offense + defense on keys
             def_df = opp_aggs[agg_name]
@@ -668,43 +530,15 @@ class WeeklyBoxscoreComponent:
                 agg=agg_name,
                 frame=def_df.copy()
             )
-            if agg_name == 'season_avg' and mode == 'Team': ### Skipping Expected for PlayerGroup currently until we figure out what we want to do here
-                exavg_df = self._fold_for_exavg(off_df.copy(), def_df.copy(), mode)
-                exavg_team = WeeklyStatCollection(
-                    season_type=self.season_type, offensive=True, mode=mode, type="Expected", agg=agg_name,
-                    frame=exavg_df.copy()
-                )
-                expected_collections[agg_name] = {
-                    'team':exavg_team
-                }
 
             avg_collections[agg_name] = {
                 'team': avg_team,
                 'opponent': avg_opponent,
             }
 
-
-        team_weekly_projected = self.make_stat_collection("player_group" if mode == 'PlayerGroup' else 'team', projected=True)
-        opp_weekly_projected = self.make_stat_collection("opponent_player_group" if mode == 'PlayerGroup' else 'opponent', projected=True)
-
-        projected_team = WeeklyStatCollection(
-            season_type=self.season_type, offensive=True, mode=mode, type="Projected", agg="actual",
-            frame=team_weekly_projected.copy()
-        )
-        projected_opponent = WeeklyStatCollection(
-            season_type=self.season_type, offensive=False, mode=mode, type="Projected", agg="actual",
-            frame=opp_weekly_projected.rename(columns={"team": "team"}).copy()
-        )
-
-        projected_collections = {
-            "team": projected_team,
-            "opponent": projected_opponent,
-        }
         return {
             "Actual": actual_collections,
             "Average": avg_collections,
-            "Expected": expected_collections,
-            "Projected": projected_collections
         }
 
     def _build_player_mode_collections(self,team_agg_types= ['season_avg', 'form', 'last']):
@@ -733,7 +567,6 @@ class WeeklyBoxscoreComponent:
         team_aggs = self.make_dynamic_aggregations(team_weekly, mode='Player', aggs=team_agg_types)
 
         avg_collections = {}
-        expected_collections = {}
         for agg_name, off_df in team_aggs.items():
             # merge offense + defense on keys
             avg_team = WeeklyStatCollection(
@@ -749,21 +582,9 @@ class WeeklyBoxscoreComponent:
                 'team': avg_team,
             }
 
-        team_weekly_projected = self.make_stat_collection("player", projected=True)
-
-        projected_team = WeeklyStatCollection(
-            season_type=self.season_type, offensive=True, mode='Player', type="Projected", agg="actual",
-            frame=team_weekly_projected.copy()
-        )
-
-        projected_collections = {
-            "team": projected_team,
-        }
         return {
             "Actual": actual_collections,
             "Average": avg_collections,
-            "Expected": expected_collections,
-            "Projected": projected_collections
         }
 
     def build_collections(self, team=True, player_group=True, player = True):
@@ -837,7 +658,7 @@ class WeeklyBoxscoreComponent:
         flat_frames = []
 
         # Walk types in a consistent order
-        for type_key in ["Actual", "Average", "Expected", "Projected"]:
+        for type_key in ["Actual", "Average"]:
             if type_key not in mode_node:
                 continue
             node = mode_node[type_key]
@@ -872,7 +693,7 @@ class WeeklyBoxscoreComponent:
         return out[meta_cols + other_cols]
 
 if __name__ == '__main__':
-    pdc = WeeklyBoxscoreComponent(list(range(2023, 2026)))
+    pdc = WeeklyBoxscoreComponent(list(range(2024, 2026)))
     pdc.build_collections(team=False, player_group=False, player=True)
     pg_view = pdc.make_view(
         mode="Player",

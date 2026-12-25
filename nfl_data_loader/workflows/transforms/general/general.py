@@ -5,7 +5,7 @@
 #####################################################################
 import pandas as pd
 
-from nfl_data_loader.api.sources.players.boxscores.boxscores import collect_weekly_espn_player_stats
+from nfl_data_loader.api.sources.players.boxscores.boxscores import collect_weekly_espn_player_stats, collect_weekly_player_stats
 from nfl_data_loader.api.sources.players.adv.ngs.ngs import collect_weekly_ngs_passing_data, collect_weekly_ngs_rushing_data, collect_weekly_ngs_receiving_data
 from nfl_data_loader.workflows.transforms.general.averages import dynamic_window_rolling_average
 
@@ -235,8 +235,11 @@ def stat_collection(year, season_type="REG", mode='team'):
         'fantasy_points_ppr',
     ]
 
-    player_stats_df = collect_weekly_espn_player_stats(year, season_type=season_type)
+    player_stats_df = collect_weekly_player_stats(year, season_type=season_type)
     player_stats_df = player_stats_df[player_stats_df.season==year].copy()
+    player_stats_df = player_stats_df.rename(columns={'sacks_suffered':'sacks','sack_yards_lost':'sack_yards','team':'recent_team','passing_interceptions':'interceptions'})
+    if 'dakota' not in player_stats_df.columns:
+        player_stats_df['dakota'] = None
     ngs_passing_df = collect_weekly_ngs_passing_data([year], season_type=season_type)
     ngs_rushing_df = collect_weekly_ngs_rushing_data([year], season_type=season_type)
     ngs_receiving_df = collect_weekly_ngs_receiving_data([year], season_type=season_type)
@@ -320,3 +323,7 @@ def make_avg_group_features(data, group_features_dict):
 
     return features.drop_duplicates(subset=['team', 'season', 'week'])
 
+
+if __name__ == '__main__':
+    df = stat_collection(2025, season_type='REG', mode='team')
+    df
