@@ -62,11 +62,17 @@ def test_fallback_without_a_roster_file(ids, web, monkeypatch):
 
 
 def test_roster_stand_in_when_this_season_has_no_file(web, monkeypatch):
-    player = {'player_id': '00-1', 'espn_id': '1', 'pfr_id': 'A', 'birth_date': '2000-01-01', 'position': 'LB',
-              'latest_team': 'KC', 'status_abbr': 'A', 'status': 'ACT', 'years_of_experience': 2,
-              'jersey_number': 5, 'name': 'A Player'}
-    monkeypatch.setattr(source, 'collect_players', lambda: pd.DataFrame([player]))
-    assert source.collect_roster(source.find_year_for_season()).espn_id.tolist() == ['1']
+    year = source.find_year_for_season()
+    base = {'pfr_id': 'A', 'birth_date': '2000-01-01', 'position': 'LB', 'latest_team': 'KC', 'status_abbr': 'A',
+            'status': 'ACT', 'years_of_experience': 2, 'jersey_number': 5, 'name': 'A Player'}
+    everyone = pd.DataFrame([{**base, 'player_id': f'00-{i}', 'espn_id': i, 'last_season': last}
+                             for i, last in [('veteran', year - 1), ('rookie', year), ('retired', year - 2)]])
+    monkeypatch.setattr(source, 'collect_players', lambda: everyone)
+    assert source.collect_roster(year).espn_id.tolist() == ['veteran', 'rookie']
+
+    web[f'roster_weekly_{year}.parquet'] = 500
+    with pytest.raises(HTTPError):
+        source.collect_roster(year)
 
 
 @pytest.mark.parametrize('stats_only', [False, True])
