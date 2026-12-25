@@ -8,6 +8,7 @@ import pandas as pd
 import datetime
 import os
 from typing import List, Optional
+from urllib.error import HTTPError
 import pyarrow as pa
 import requests
 from bs4 import BeautifulSoup
@@ -29,6 +30,18 @@ def get_dataframe(path: str, columns: List = None):
     except Exception as e:
         print(e)
         return pd.DataFrame()
+
+
+def read_parquet_or_none(url: str):
+    """
+    Read a parquet file that may not be published. Only a 404 counts as missing; other failures raise.
+    """
+    try:
+        return pd.read_parquet(url)
+    except HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
 
 
 def put_dataframe(df: pd.DataFrame, path: str):

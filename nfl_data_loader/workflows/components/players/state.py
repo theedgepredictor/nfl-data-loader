@@ -287,6 +287,8 @@ class WeeklyPlayer:
         starters_df = starters_df.drop(columns=['did_not_play'])
 
         ## Will join starter in after we join roster + game participants
+        # The starter rows are keyed by espn_id and the later join by player_id, so keep the pairing now
+        starter_ids = rosters_df[['player_id', 'espn_id', 'season', 'week', 'team']].dropna().drop_duplicates(['espn_id', 'season', 'week', 'team'])
         rosters_df = rosters_df.merge(starters_df.drop(columns=['starter']), how='left', on=[
             'espn_id',
             'season',
@@ -354,7 +356,8 @@ class WeeklyPlayer:
         ]].rename(columns={'qb_id': 'player_id'})
         qb_starters_df['starter'] = True
 
-        starters_df = pd.concat([qb_starters_df, starters_df.drop(columns=['played', 'espn_id'])], axis=0).drop_duplicates(['player_id', 'season', 'week', 'team'], keep='first').reset_index(drop=True)
+        starters_df = starters_df.drop(columns=['played']).merge(starter_ids, how='inner', on=['espn_id', 'season', 'week', 'team'])
+        starters_df = pd.concat([qb_starters_df, starters_df.drop(columns=['espn_id'])], axis=0).drop_duplicates(['player_id', 'season', 'week', 'team'], keep='first').reset_index(drop=True)
 
         rosters_df = rosters_df.merge(starters_df, how='left', on=[
             'player_id',

@@ -8,7 +8,7 @@ def get_schedules(seasons, season_type='REG'):
     if min(seasons) < 1999:
         raise ValueError('Data not available before 1999.')
     ## apply ##
-    scheds = pd.read_csv('http://www.habitatring.com/games.csv')
+    scheds = pd.read_csv('https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv')
     scheds = score_clean(scheds)
     scheds = scheds[scheds['season'].isin(seasons)].copy()
     if season_type == 'REG':
