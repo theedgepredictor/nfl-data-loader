@@ -1,3 +1,5 @@
+from urllib.error import HTTPError
+
 import numpy as np
 import pandas as pd
 
@@ -42,8 +44,13 @@ def collect_roster(year):
     except Exception as e:
         if year < find_year_for_season():
             return pd.DataFrame()
+        # Stand in only for a file that is not published yet, so a network error still fails
+        if not (isinstance(e, HTTPError) and e.code == 404):
+            raise
         print(f'Cant get latest rosters for {year}...using latest player pull as week 1 data')
-        player_nfld_df = collect_players()[['player_id', 'espn_id', 'pfr_id','birth_date','position', 'latest_team','status_abbr', 'status','years_of_experience','jersey_number','name']]
+        players = collect_players()
+        players = players[players.last_season >= year - 1]  # the list holds every player ever
+        player_nfld_df = players[['player_id', 'espn_id', 'pfr_id','birth_date','position', 'latest_team','status_abbr', 'status','years_of_experience','jersey_number','name']]
         player_nfld_df = player_nfld_df.rename(
             columns={
                 'latest_team': 'team',
