@@ -43,14 +43,16 @@ def collect_roster(year):
         if year < find_year_for_season():
             return pd.DataFrame()
         print(f'Cant get latest rosters for {year}...using latest player pull as week 1 data')
-        player_nfld_df = collect_players()[['player_id', 'espn_id', 'pfr_id','birth_date','position', 'latest_team','status_abbr', 'status','years_of_experience','jersey_number']]
+        player_nfld_df = collect_players()[['player_id', 'espn_id', 'pfr_id','birth_date','position', 'latest_team','status_abbr', 'status','years_of_experience','jersey_number','name']]
         player_nfld_df = player_nfld_df.rename(
             columns={
                 'latest_team': 'team',
                 'years_of_experience': 'years_exp',
                 'status_abbr': 'status_description_abbr',
-                'player_id': 'gsis_id'
+                'player_id': 'gsis_id',
+                'name': 'full_name'
             })
+        player_nfld_df['depth_chart_position'] = player_nfld_df['position']
         player_nfld_df['season'] = year
         player_nfld_df['week'] = 1
 
