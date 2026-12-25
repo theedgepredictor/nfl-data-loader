@@ -65,10 +65,15 @@ def test_roster_stand_in_when_this_season_has_no_file(web, monkeypatch):
     year = source.find_year_for_season()
     base = {'pfr_id': 'A', 'birth_date': '2000-01-01', 'position': 'LB', 'latest_team': 'KC', 'status_abbr': 'A',
             'status': 'ACT', 'years_of_experience': 2, 'jersey_number': 5, 'name': 'A Player'}
-    everyone = pd.DataFrame([{**base, 'player_id': f'00-{i}', 'espn_id': i, 'last_season': last}
-                             for i, last in [('veteran', year - 1), ('rookie', year), ('retired', year - 2)]])
+    everyone = pd.DataFrame([{**base, 'player_id': f'00-{i}', 'espn_id': i, 'last_season': last, 'rookie_season': first}
+                             for i, last, first in [('veteran', year - 1, year - 5), ('rookie', year, year),
+                                                    ('retired', year - 2, year - 9)]])
     monkeypatch.setattr(source, 'collect_players', lambda: everyone)
     assert source.collect_roster(year).espn_id.tolist() == ['veteran', 'rookie']
+
+    monkeypatch.setattr(source, 'collect_players', lambda: everyone[everyone.rookie_season != year])
+    with pytest.raises(ValueError, match='rookies'):
+        source.collect_roster(year)
 
     web[f'roster_weekly_{year}.parquet'] = 500
     with pytest.raises(HTTPError):

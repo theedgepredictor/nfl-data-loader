@@ -49,6 +49,8 @@ def collect_roster(year):
             raise
         print(f'Cant get latest rosters for {year}...using latest player pull as week 1 data')
         players = collect_players()
+        if not (players.rookie_season == year).any():
+            raise ValueError(f'No roster file for {year} and the player list has no {year} rookies yet') from e
         players = players[players.last_season >= year - 1]  # the list holds every player ever
         player_nfld_df = players[['player_id', 'espn_id', 'pfr_id','birth_date','position', 'latest_team','status_abbr', 'status','years_of_experience','jersey_number','name']]
         player_nfld_df = player_nfld_df.rename(
