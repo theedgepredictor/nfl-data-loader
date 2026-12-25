@@ -80,7 +80,7 @@ def get_player_fantasy_projections(season, mode='weekly', group='OFF', score_mod
     try:
         df = pd.read_parquet(f'https://github.com/theedgepredictor/fantasy-data-pump/raw/main/processed/football/nfl/projections/{season}.parquet')
         df = team_id_repl(df)
-        p_id = collect_players()
+        p_id = collect_players().rename(columns={'player_id':'gsis_id'})
         p_id = p_id[p_id.espn_id.notnull()][['espn_id', 'gsis_id']]
         p_id.espn_id = p_id.espn_id.astype(int)
         p_id_dict = p_id.set_index('espn_id').to_dict()['gsis_id']

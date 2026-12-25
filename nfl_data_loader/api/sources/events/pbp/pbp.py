@@ -11,7 +11,7 @@ def get_play_by_play(season, season_type=None):
 
     try:
         data = pd.read_parquet(f'https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_{season}.parquet')
-        #data = plays_formatting(data)
+        data = plays_formatting(data)
         data = team_id_repl(data)
         if season_type is not None:
             data = data[(data['season_type'] == season_type)].copy()
