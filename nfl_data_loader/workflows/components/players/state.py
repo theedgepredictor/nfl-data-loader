@@ -484,7 +484,8 @@ class WeeklyPlayer:
 
 
 
-        injury_df = self.db['injuries'][[
+        # reindex: nflverse's files from 2025 on have no date_modified
+        injury_df = self.db['injuries'].reindex(columns=[
             'player_id',
             'season',
             'team',
@@ -496,7 +497,7 @@ class WeeklyPlayer:
             'practice_secondary_injury',
             'practice_status',
             'date_modified',
-        ]].copy().rename(columns={
+        ]).rename(columns={
             'date_modified': 'injury_report_date_modified',
         })
         injury_df['injury_designation'] = True
@@ -508,8 +509,10 @@ class WeeklyPlayer:
             'week',
         ])
         df['game_datetime'] = pd.to_datetime(df.game_datetime)
-        df['injury_report_date_modified'] = pd.to_datetime(df.injury_report_date_modified)
-        df['pre_kickoff_injury_designation'] = df['game_datetime'] > df['injury_report_date_modified']
+        df['injury_report_date_modified'] = pd.to_datetime(df.injury_report_date_modified, utc=True)
+        # An undated row counts as known before kickoff: the game report is issued before the game
+        dated_late = df['injury_report_date_modified'].notna() & ~(df['game_datetime'] > df['injury_report_date_modified'])
+        df['pre_kickoff_injury_designation'] = df['injury_designation'].notna() & ~dated_late
         ## Drop for now until we setup injury type
         df = df.drop(columns=['injury_report_date_modified', 'practice_status', 'practice_primary_injury', 'practice_secondary_injury', 'report_secondary_injury'])
 
