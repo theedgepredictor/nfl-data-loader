@@ -1,104 +1,72 @@
-
 # nfl-data-loader
 
-**nfl-data-loader** is a robust Python package for accessing, merging, and transforming NFL sports data from multiple sources in an object-oriented, pipeline-friendly way. It provides a unified API for teams, players, events, and venues, with rich schema documentation and ready-to-use data loaders, transformers, and formatters.
+A Python package that reads NFL data from public files and returns it as pandas DataFrames, with components that merge and transform those sources into game, team and player tables.
 
-### TheEdgePredictor Services
+## Data sources
 
+Data is read over HTTPS when a function is called. The package stores none of it.
 
+| Source | What is read | Module (under `nfl_data_loader/api`) |
+|---|---|---|
+| [nflverse](https://github.com/nflverse/nflverse-data) | schedules, play-by-play, play stats, weekly player stats, rosters, depth charts, snap counts, injuries, players, combine, Next Gen Stats, QBR | `sources/` |
+| [dynastyprocess](https://github.com/dynastyprocess/data) | player id map, FantasyPros consensus rankings (ECR) | `sources/players/` |
+| [greerreNFL/nfeloqb](https://github.com/greerreNFL/nfeloqb) | QB Elo, missing draft data | `sources/events/elo`, `sources/players/general` |
+| [elo-rating](https://github.com/theedgepredictor/elo-rating) | team Elo | `sources/events/elo` |
+| [event-data-pump](https://github.com/theedgepredictor/event-data-pump) | ESPN game rosters and starters | `sources/players/rosters` |
+| [fantasy-data-pump](https://github.com/theedgepredictor/fantasy-data-pump) | fantasy projections, Watson projections | `sources/players/adv/fantasy` |
+| [nfl-madden-data](https://github.com/theedgepredictor/nfl-madden-data) | Madden rating dataset, approximate value | `sources/players/adv/madden`, `sources/players/adv/av` |
+| [nfl-feature-store](https://github.com/theedgepredictor/nfl-feature-store) | event, player and fantasy feature stores | `feature_stores/` |
 
-Upstream
-- espn-api-orm (PyPi Package)
-    - [![Team Data trigger](https://github.com/theedgepredictor/team-data-pump/actions/workflows/team_data_trigger.yaml/badge.svg)](https://github.com/theedgepredictor/team-data-pump/actions/workflows/team_data_trigger.yaml)
-    - [![Venue Data trigger](https://github.com/theedgepredictor/venue-data-pump/actions/workflows/venue_data_trigger.yaml/badge.svg)](https://github.com/theedgepredictor/venue-data-pump/actions/workflows/venue_data_trigger.yaml)
-    - [![Event Data trigger](https://github.com/theedgepredictor/event-data-pump/actions/workflows/event_data_trigger.yaml/badge.svg)](https://github.com/theedgepredictor/event-data-pump/actions/workflows/event_data_trigger.yaml)
-        
-    - odds-data-pump (TBD) 
-    - [![Fantasy Data trigger](https://github.com/theedgepredictor/fantasy-data-pump/actions/workflows/fantasy_data_trigger.yaml/badge.svg)](https://github.com/theedgepredictor/fantasy-data-pump/actions/workflows/fantasy_data_trigger.yaml)
-- nfl-madden-data (Manual Yearly Trigger)
-- [![ELO-Rating Data trigger](https://github.com/theedgepredictor/elo-rating/actions/workflows/elo_data_trigger.yaml/badge.svg)](https://github.com/theedgepredictor/elo-rating/actions/workflows/elo_data_trigger.yaml)
+Schedules start in 1999. Each other source covers whatever seasons it publishes.
 
-Downstream
-- [![Feature Store Data trigger](https://github.com/theedgepredictor/nfl-feature-store/actions/workflows/feature_store_data_trigger.yaml/badge.svg)](https://github.com/theedgepredictor/nfl-feature-store/actions/workflows/feature_store_data_trigger.yaml)
-- nfl-model-store (TBD)
-- nfl-madden-data (Manual Yearly Trigger)
+## Layout
 
-
-## 🚀 Features
-- Unified access to NFL data from multiple sources (nflverse, Madden, Pro Football Reference, ESPN API)
-- Modular loader, transform, and formatter architecture
-- Pydantic schemas for all endpoints and data objects
-- Grouped by: `team`, `player`, `event`, `venue`
-- Easy integration into ML/data pipelines
-- Auto-deploy to PyPI on merge to main (see CI/CD)
-
-## 📦 Data Sources
-- [feature-store](https://github.com/theedgepredictor/nfl-feature-store)
-- [Madden EA / madden.weebly](https://github.com/theedgepredictor/nfl-madden-data)
-- [Pro Football Reference](https://www.pro-football-reference.com/)
-- [ESPN API](https://github.com/theedgepredictor/espn-api-orm), [fantasy-data-pump](https://github.com/theedgepredictor/fantasy-data-pump)
-- [nflverse](https://github.com/nflverse/nflverse-data)
-- [greerreNFL](https://github.com/greerreNFL)
-
-## 🏗️ Architecture
 ```
-┌────────────┐   ┌────────────┐   ┌────────────┐
-│  Sources   │→→ │ Formatters │→→ │  Workflows │
-└────────────┘   └────────────┘   └────────────┘
-      │               │                │
-   [team, player, event, venue]  [Extract, Transform, Load Blocks and Pipelines]
+nfl_data_loader/
+  api/sources/          one reader per source
+  api/feature_stores/   readers for nfl-feature-store
+  workflows/components/ GameComponent, TeamComponent, WeeklyPlayer, PlayerFantasyComponent, ...
+  workflows/transforms/ the steps the components apply
+  schemas/              column lists, position and team mappings, Madden attributes and archetypes
+  utils/                season and week helpers, formatters
+tests/                  offline tests and their sample files
 ```
 
-## 🧩 Loader Groups
-- **Team**: Team stats, rosters, schedules, advanced metrics
-- **Player**: Player stats, depth charts, Madden ratings, combine data
-- **Event**: Game-level stats, play-by-play, Vegas lines, EPA, fantasy
-- **Venue**: Stadium/venue metadata and mappings
+## Install
 
-## 📑 Schemas & Data Dictionary
-All endpoints return data validated by Pydantic schemas. See `/schemas` for:
-- Field names, types, and descriptions (see `schemas/events/features.py`, `schemas/players/madden.py`, `schemas/players/position.py`)
-- Example: Player Madden schema, event feature schema, position mappers
+```bash
+pip install nfl-data-loader
+```
 
-## 🛠️ Usage Example
+Python 3.8 or later is declared; CI tests on 3.11. No environment variables are needed.
+
+## Usage
+
 ```python
+from nfl_data_loader.api.sources.events.games.games import get_schedules
 from nfl_data_loader.api.sources.players.rosters.rosters import collect_roster
-from nfl_data_loader.workflows.transforms.players.player import make_player_stats
+from nfl_data_loader.workflows.components.events.game import GameComponent
 
-# Load player roster for a season
-roster_df = collect_roster(2024)
-
-# Transform player stats
-player_stats = make_player_stats(2024, week=1, position_group='quarterback')
+schedule = get_schedules([2024])          # regular season; season_type=None for all games
+rosters = collect_roster(2024)            # one row per player per week
+games = GameComponent([2023, 2024]).df    # results, lines, rest and QB Elo per game
 ```
 
-## 📈 Data Flow Example
-1. **Load**: Pull raw data from any source (e.g., ESPN, nflverse) or pull cached feature store (Event, Player)
-2. **Transform**: Apply rolling averages, imputation, feature engineering
-3. **Format**: Output as DataFrame, JSON, or for ML pipelines
+- A "season" is the year it starts. `find_year_for_season()` returns the previous year from January through April.
+- Team codes are normalised to one set (for example `OAK` to `LV`, `LA` to `LAR`).
+- Some readers return an empty DataFrame when a file cannot be read; others raise. Check the reader you use.
 
-## 🧪 Testing & Validation
-- All endpoints are covered by tests (see `/tests`)
-- Schemas are validated with Pydantic
-- Linting and type checking enabled
+## Develop and test
 
-## 🤖 CI/CD & PyPI Deployment
-- GitHub Actions workflow auto-deploys to PyPI on merge to `main`
-- See `.github/workflows/publish.yml` for details
+```bash
+pip install -e ".[test]"
+pytest tests
+```
 
-## 🤝 Contributing
-Pull requests welcome! Please add/expand tests and update schema docs for new endpoints.
-
----
-
-For a full list of available endpoints, schemas, and data fields, see the `/schemas` and `/api` directories. For questions or issues, open a GitHub issue.
+The tests answer every web address from `tests/samples`, so they need no network.
 
 ## Publishing
 
-Auto publish available through GitHub Actions and Pypi
+`.github/workflows/publish.yml` publishes to [PyPI](https://pypi.org/p/nfl-data-loader) when a GitHub release is created, or when run by hand. `.github/workflows/run_tests.yml` runs the tests on pull requests.
 
-Local publishing (include token in rc)
-
-1. ```python -m build```
-
-2. ```twine upload dist/*```
+To publish from a machine with PyPI credentials configured, `python release.py` bumps the patch version in `pyproject.toml`, rebuilds `dist/` and uploads it. It needs `toml`, `build` and `twine`.
