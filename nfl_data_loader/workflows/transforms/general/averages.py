@@ -174,7 +174,7 @@ def dynamic_window_all_attrs(
         isinstance(df_grouped_weekly.index, pd.MultiIndex)
         and list(df_grouped_weekly.index.names) == ['player_id', season_col, week_col]
     ):
-        df = df_grouped_weekly.copy()
+        df = df_grouped_weekly.sort_index()
     else:
         df = ensure_sorted_index(
             df_grouped_weekly,
@@ -196,7 +196,8 @@ def dynamic_window_all_attrs(
 
     elif mode in ('season_avg','season_total'):
         within = _within_season_expanding_sum_mean(
-            shifted, how=('sum' if mode=='season_total' else 'mean')
+            df.groupby(level=[0, 1], sort=False)[attrs].shift(),
+            how=('sum' if mode=='season_total' else 'mean')
         )
         # Week-1 override: use career lastN (17 pre-2021, else 18)
         week = df.index.get_level_values(2).to_numpy()
