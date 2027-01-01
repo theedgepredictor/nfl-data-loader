@@ -43,11 +43,12 @@ def get_fantasypros_ecr(seasons, *, include_unmapped=False, schedule=None):
             detailed_weeks_map = get_detailed_weeks_for_season(season)
         else:
             days = schedule[schedule.season.eq(season)].assign(day=lambda games: pd.to_datetime(games.gameday))
-            slates = days.groupby('week').day.agg(['min', 'max']).sort_index()
-            # A postponed game cannot consume the ranking window of the next slate.
-            before_next = slates['min'].shift(-1) - pd.Timedelta(days=1)
-            end = slates['max'].where(before_next.isna() | slates['max'].le(before_next), before_next).cummax()
-            start = end.shift().add(pd.Timedelta(days=1)).fillna(days.day.min())
+            first = days.groupby('week').day.min().sort_index()
+            next_start = days.week.map(first.shift(-1))
+            # Keep the next slate's rankings in its own window if a game was postponed into it.
+            in_slate = days[next_start.isna() | days.day.lt(next_start)]
+            end = in_slate.groupby('week').day.max().reindex(first.index).fillna(first).cummax()
+            start = end.shift().add(pd.Timedelta(days=1)).fillna(first.min() - pd.Timedelta(days=7))
             detailed_weeks_map = pd.DataFrame({'start_date': start, 'end_date': end}).reset_index().to_dict('records')
         for date in df['scrape_date'][df.season == season].copy().dt.date.unique():
             date_week_map[date.strftime('%Y-%m-%d')] = 0  # Default to week 0 if no match found (these are preweek entries so this is treated as preseason)

@@ -30,7 +30,6 @@ class TeamGameHistory:
         if sides.duplicated(KEYS).any():
             raise ValueError("Ambiguous schedule for team, season and week")
         sides = sides.sort_values("kickoff").set_index(KEYS)
-        self.sides = sides
         self.prior = {}
         for _, games in sides.groupby(level="team", sort=False):
             for key, row in games.iterrows():
@@ -42,15 +41,17 @@ class TeamGameHistory:
         rows = []
         for key, prior in self.prior.items():
             _, season, week = key
-            eligible = values.loc[prior[prior.isin(values.index)]]
-            if method == "mean" or method == "score":
+            if method in ("mean", "score"):
                 if week != 1:
-                    eligible = eligible[eligible.index.get_level_values("season") == season]
+                    prior = prior[prior.get_level_values("season") == season]
                 elif method == "mean":
-                    eligible = eligible.tail(18 if season >= 2021 else 17)
-            if eligible.empty:
+                    prior = prior[-(18 if season >= 2021 else 17):]
+            # Do not publish a stale average while the latest game's statistics are missing.
+            if prior.empty or prior[-1] not in values.index:
                 rows.append([float("nan")] * len(values.columns))
-            elif method in ("score", "ewma"):
+                continue
+            eligible = values.loc[prior[prior.isin(values.index)]]
+            if method in ("score", "ewma"):
                 rows.append(eligible.ewm(span=max(10, week)).mean().iloc[-1].tolist())
             elif method == "cover":
                 rows.append([eligible[col].dropna().tail(10).mean() for col in eligible])

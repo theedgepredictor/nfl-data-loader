@@ -3,6 +3,7 @@ import pytest
 
 from nfl_data_loader.api.sources.events.games.games import edge_game_ids, schedule_kickoff
 from nfl_data_loader.workflows.transforms.events.history import TeamGameHistory
+from nfl_data_loader.workflows.transforms.events.penalty import make_avg_penalty_group_features
 from nfl_data_loader.workflows.transforms.events.score import make_score_feature
 from nfl_data_loader.workflows.transforms.events.targets import event_targets
 from nfl_data_loader.workflows.transforms.players.fantasy import pregame_fantasy
@@ -49,6 +50,36 @@ def test_delayed_final_is_counted_once_after_bye_even_with_reordered_games():
     )
 
 
+def test_missing_latest_feed_row_is_unavailable_but_a_game_without_penalties_counts_zero():
+    schedule = pd.DataFrame(
+        [
+            (1, "2026-09-13", "SEA", "ARI", 20, 17),
+            (2, "2026-09-20", "SEA", "SF", 30, 17),
+            (3, "2026-09-27", "SEA", "DEN", 14, 12),
+            (4, "2026-10-04", "SEA", "BUF", None, None),
+        ],
+        columns=["week", "gameday", "home_team", "away_team", "home_score", "away_score"],
+    ).assign(season=2026, gametime="13:00")
+    history = TeamGameHistory(schedule)
+    plays = pd.DataFrame(
+        [
+            (1, "SEA", "ARI", "SEA", "ARI", "SEA", 10),
+            (2, "SEA", "SF", "SEA", "SF", None, None),
+        ],
+        columns=["week", "home_team", "away_team", "posteam", "defteam", "penalty_team", "penalty_yards"],
+    ).assign(season=2026)
+    penalty = make_avg_penalty_group_features(plays, history=history).query("team == 'SEA'").set_index("week")
+    assert penalty.loc[3, "avg_offensive_penalty"] == 0.5
+    assert penalty.loc[3, "avg_offensive_penalty_yards"] == 5
+    assert pd.isna(penalty.loc[4, "avg_offensive_penalty"])
+
+    stats = pd.DataFrame({"team": ["SEA"], "season": [2026], "week": [1], "passing_yards": [310]})
+    for method in ("mean", "ewma"):
+        result = history.aggregate(stats, method=method).query("team == 'SEA'").set_index("week")
+        assert result.loc[2, "passing_yards"] == 310
+        assert result.loc[[3, 4], "passing_yards"].isna().all()
+
+
 def test_reschedule_preserves_permanent_game_id_and_changes_cutoff():
     game = pd.DataFrame({
         "season": [2026], "week": [5], "gameday": ["2026-10-08"], "gametime": ["20:15"],
@@ -79,6 +110,7 @@ def test_fantasy_resolves_exact_then_fuzzy_and_uses_each_team_kickoff(capsys):
             (5, 2, "00-2", "Jordan McKnight", "JAX", "2026-10-11T14:30:00+01:00"),
             (5, 3, "00-3", "Alex Example", "JAX", "2026-10-11T14:29:00+01:00"),
             (5, 4, "00-4", "Alex Example", "JAX", "2026-10-11T14:29:00+01:00"),
+            (5, 6, "00-6", "Jordan Williamson", "JAX", "2026-10-11T14:29:00+01:00"),
             (5, 5, "00-5", "Riley Idle", "DEN", "2026-10-10T20:00:00Z"),
             (6, 1, "00-1", "Taylor Catcher", "JAX", "2026-10-17 20:00"),
         ],
@@ -93,6 +125,7 @@ def test_fantasy_resolves_exact_then_fuzzy_and_uses_each_team_kickoff(capsys):
             (5, 1, "00-1", "Provider Alias", "SEA", "2026-10-09", 99),
             (5, None, None, "Jordan Mcknigt", "JAX", "2026-10-10", 5),
             (5, None, None, "Alex Example", "JAX", "2026-10-10", 3),
+            (5, None, None, "Jordan Williams", "JAX", "2026-10-10", 3),
             (6, 1, "00-1", "Taylor Catcher", "SEA", "2026-10-17", 88),
             (6, None, "00-1", "Provider Alias", "JAX", "2026-10-17", 7),
         ],
@@ -110,7 +143,7 @@ def test_fantasy_resolves_exact_then_fuzzy_and_uses_each_team_kickoff(capsys):
 
     result = pregame_fantasy(projections, watson, ecr, schedule).set_index(["week", "espn_id"])
     assert result.index.is_unique
-    assert set(result.index) == {(5, 1), (5, 2), (5, 3), (5, 4), (6, 1)}
+    assert set(result.index) == {(5, 1), (5, 2), (5, 3), (5, 4), (5, 6), (6, 1)}
     assert result.loc[(5, 1), "projected_points"] == 8
     assert result.loc[(5, 1), "projection_observed_at"] == pd.Timestamp("2026-10-09T00:14:59Z")
     assert result.loc[(5, 1), "ecr"] == 4
@@ -118,7 +151,7 @@ def test_fantasy_resolves_exact_then_fuzzy_and_uses_each_team_kickoff(capsys):
     assert pd.isna(result.loc[(5, 2), "projected_points"])
     assert result["projection_score"].isna().all()
     assert result.loc[(5, 2), "ecr"] == 5
-    assert result.loc[[(5, 3), (5, 4)], "ecr"].isna().all()
+    assert result.loc[[(5, 3), (5, 4), (5, 6)], "ecr"].isna().all()
     assert result.loc[(6, 1), "ecr"] == 7
     assert pd.isna(result.loc[(6, 1), "projected_points"])
 

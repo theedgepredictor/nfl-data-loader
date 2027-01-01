@@ -52,10 +52,10 @@ def match_ecr(ecr, players):
         if exact.empty and name:
             # Madden's team-constrained fallback uses token-sort similarity on names.
             matches = process.extract(name, names.to_dict(), scorer=fuzz.token_sort_ratio, score_cutoff=87, limit=2)
-            if len(matches) == 1:
+            if len(matches) == 1 and matches[0][1] >= 95:
                 ecr.at[row.Index, "espn_id"] = pool.at[matches[0][2], "espn_id"]
                 continue
-            if len(matches) > 1:
+            if matches:
                 print(f"    Fantasy ECR ambiguous {key} {row.mergename!r}: {matches}")
         elif len(exact) > 1:
             print(f"    Fantasy ECR ambiguous {key} {row.mergename!r}: {exact.tolist()}")
