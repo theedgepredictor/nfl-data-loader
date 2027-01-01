@@ -3,7 +3,7 @@ import pandas as pd
 from nfl_data_loader.workflows.transforms.general.averages import dynamic_window_rolling_average
 
 
-def make_avg_penalty_group_features(data):
+def make_avg_penalty_group_features(data, history=None):
     """
     Calculate dynamic window avg for penalty attributes for both offense and defense.
 
@@ -24,6 +24,12 @@ def make_avg_penalty_group_features(data):
         'offensive_penalty': 'sum',
         'defensive_penalty': 'sum'
     }
+    if history is not None:
+        per_game = data.groupby(['penalty_team', 'season', 'week'], as_index=False).agg(group_features_dict)
+        return history.evaluate(per_game.rename(columns={
+            'penalty_team': 'team', **{attr: f'avg_{attr}' for attr in group_features_dict}
+        }))
+
     for attr, agg_method in group_features_dict.items():
         penalty_df = data.groupby(['penalty_team', 'season', 'week'], as_index=False).agg({attr: agg_method})
         penalty_df[f'{attr}_shifted'] = penalty_df.groupby('penalty_team')[attr].shift()

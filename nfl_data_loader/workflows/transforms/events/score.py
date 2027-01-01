@@ -1,6 +1,6 @@
 import pandas as pd
 
-from nfl_data_loader.workflows.transforms.general.averages import dynamic_window_ewma
+from nfl_data_loader.workflows.transforms.events.history import TEAM_KEYS, TeamHistory
 from nfl_data_loader.workflows.transforms.general.general import make_avg_group_features
 
 
@@ -9,35 +9,24 @@ FINAL_SCORES = ["home_score", "away_score"]
 SCORE_FEATURES = ["ewma_score_offense", "ewma_score_defense"]
 
 
-def make_score_feature(schedule):
-    """Build pregame score history from schedule finals, preserving week-one warmup."""
+def make_score_feature(schedule, *, include_pending=False, history=None):
+    """Evaluate the adjusted score EWMA from finals eligible at each kickoff."""
+    if history is None:
+        history = TeamHistory(schedule)
     finals = schedule.dropna(subset=FINAL_SCORES)
-    keys = ["team", "season", "week"]
-    date_columns = [name for name in ("gameday", "gametime") if name in finals]
-    teams = pd.concat([
-        finals[["season", "week", f"{side}_team", f"{side}_score", f"{opp}_score", *date_columns]]
-        .rename(columns={f"{side}_team": "team", f"{side}_score": "offense", f"{opp}_score": "defense"})
+    scores = pd.concat([
+        finals[["season", "week", f"{side}_team", f"{side}_score", f"{opp}_score"]]
+        .rename(columns={f"{side}_team": "team", f"{side}_score": SCORE_FEATURES[0],
+                         f"{opp}_score": SCORE_FEATURES[1]})
         for side, opp in (("home", "away"), ("away", "home"))
-    ], ignore_index=True).sort_values(["team", "season", *date_columns, "week"]).reset_index(drop=True)
-    if teams.empty:
-        return teams.reindex(columns=[*SCORE_FEATURES, *keys])
-
-    for metric in ("offense", "defense"):
-        feature = f"ewma_score_{metric}"
-        for _, history in teams.groupby("team", sort=False):
-            shifted = history.assign(epa_shifted=history[metric].shift())
-            warmup = dynamic_window_ewma(shifted)
-            for _, season in history.groupby("season", sort=False):
-                score = dynamic_window_ewma(season.assign(epa_shifted=season[metric].shift()))
-                first = score.index[0]
-                if season.at[first, "week"] == 1:
-                    score.at[first] = warmup.at[first]
-                teams.loc[score.index, feature] = score
-
-    return teams[[*SCORE_FEATURES, *keys]]
+    ], ignore_index=True)
+    result = history.evaluate(scores, mode="score")
+    if not include_pending:
+        result = result.merge(scores[TEAM_KEYS], on=TEAM_KEYS, validate="one_to_one")
+    return result[[*SCORE_FEATURES, *TEAM_KEYS]]
 
 
-def make_qtr_score_group_features(plays, schedule):
+def make_qtr_score_group_features(plays, schedule, history=None):
     """Use game-wide quarter-end totals and reconcile them to a schedule final."""
     score = ["total_home_score", "total_away_score"]
     quarters = plays.dropna(subset=["qtr", *score]).sort_values("play_id")
@@ -74,4 +63,4 @@ def make_qtr_score_group_features(plays, schedule):
         return pd.DataFrame(columns=["team", "season", "week", *[
             f"avg_{column}_{side}" for column in table for side in ("offense", "defense")
         ]])
-    return make_avg_group_features(table.reset_index(), dict.fromkeys(table.columns, "mean"))
+    return make_avg_group_features(table.reset_index(), dict.fromkeys(table.columns, "mean"), history)

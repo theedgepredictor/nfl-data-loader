@@ -184,6 +184,8 @@ def get_player_fantasy_projections(season, mode='weekly', group='OFF', score_mod
         stat_cols = [col for col in potential_stat_cols if col in df.columns]
 
         meta_cols = season_meta+['projected_points'] if mode == 'season' else weekly_meta
+        if mode == 'weekly' and 'projection_observed_at' in df:
+            meta_cols = [*meta_cols, 'projection_observed_at']
         all_cols = meta_cols + stat_cols
         df = df[all_cols]
         df = df[df.position.isin(positions)].copy()

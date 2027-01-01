@@ -6,7 +6,7 @@ import pandas as pd
 from nfl_data_loader.workflows.transforms.general.averages import dynamic_window_rolling_average
 
 
-def make_weekly_avg_group_features(off_weekly, def_weekly):
+def make_weekly_avg_group_features(off_weekly, def_weekly, history=None):
     """
     Calculate dynamic window avg for multiple attributes (like epa, rushing_yards, etc.) for both offense and defense.
 
@@ -113,6 +113,16 @@ def make_weekly_avg_group_features(off_weekly, def_weekly):
         'avg_yac_above_expectation',
         # 'special_teams_tds',
     ]
+    if history is not None:
+        keys = ['team', 'season', 'week']
+        sides = []
+        for stats, unit in [(off_weekly, 'offense'), (def_weekly, 'defense')]:
+            per_game = stats.groupby(keys, as_index=False)[group_features_list].sum()
+            sides.append(per_game.rename(columns={
+                attr: f"avg_{attr.removeprefix('avg_')}_{unit}" for attr in group_features_list
+            }))
+        return history.evaluate(sides[0].merge(sides[1], on=keys, how='outer', validate='one_to_one'))
+
     for attr in group_features_list:
         # Separate attribute values into  offense and defense
         offense = off_weekly.rename(columns={'team': 'posteam'}).groupby(['posteam', 'season', 'week'], as_index=False).agg({attr: 'sum'})

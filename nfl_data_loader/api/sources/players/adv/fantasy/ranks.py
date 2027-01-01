@@ -4,9 +4,10 @@ from nfl_data_loader.api.sources.players.adv.fantasy.projections import T_MERGEN
 from nfl_data_loader.api.sources.players.general.players import get_player_ids
 
 from nfl_data_loader.utils.utils import find_year_for_season
+from nfl_data_loader.utils.formatters.reformat_team_name import team_id_repl
 
 
-def get_fantasypros_ecr(seasons):
+def get_fantasypros_ecr(seasons, *, include_unmapped=False):
     url = "https://raw.githubusercontent.com/dynastyprocess/data/master/files/db_fpecr.parquet"
     df = pd.read_parquet(url)
 
@@ -91,10 +92,13 @@ def get_fantasypros_ecr(seasons):
     team_df['player_id'] = team_df['mergename'].map(T_MERGENAME_TO_PLAYERID)
     team_df['espn_id'] = team_df['player_id'].map({v: k for k, v in T_ESPN_TO_PLAYERID.items()})
     player_df = df[df.pos != 'DST'].copy()
-    player_df = player_df[((player_df['player_id'].notnull()) | (player_df['espn_id'].notnull()))].copy()
     df = pd.concat([player_df, team_df], ignore_index=True)
-    df = df[df.espn_id.notnull()].copy().drop(columns=['team', 'pos'])
-    df['espn_id'] = df['espn_id'].astype(int)
+    if include_unmapped:
+        df = team_id_repl(df)
+        df['espn_id'] = df['espn_id'].astype('Int64')
+    else:
+        df = df[df.espn_id.notnull()].copy().drop(columns=['team', 'pos'])
+        df['espn_id'] = df['espn_id'].astype(int)
 
     if df[df.season==df.season.max()].week.max() ==0:
         df.loc[df.season==df.season.max(),'week'] = 1

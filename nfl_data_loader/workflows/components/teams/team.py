@@ -5,6 +5,7 @@ from nfl_data_loader.api.sources.events.games.games import get_schedules
 from nfl_data_loader.api.sources.events.pbp.pbp import get_play_by_play
 from nfl_data_loader.workflows.transforms.events.epa import make_rushing_epa, make_passing_epa
 from nfl_data_loader.workflows.transforms.events.game import make_weekly_avg_group_features
+from nfl_data_loader.workflows.transforms.events.history import TeamHistory
 from nfl_data_loader.workflows.transforms.events.penalty import make_avg_penalty_group_features
 from nfl_data_loader.workflows.transforms.events.play import make_normal_play_group_features, make_general_group_features
 from nfl_data_loader.workflows.transforms.events.score import make_score_feature, make_qtr_score_group_features
@@ -15,12 +16,13 @@ class TeamComponent:
     """
     Aggregates team-level features, including rolling stats and advanced metrics, for team-based analysis and modeling.
     """
-    def __init__(self, load_seasons, season_type=None):
+    def __init__(self, load_seasons, season_type=None, *, schedule=None):
         """
         Initialize the TeamComponent with seasons and season type.
         """
         self.load_seasons = load_seasons
         self.season_type = season_type
+        self.schedule = schedule
         self.db = self.extract()
         self.df = self.run_pipeline()
 
@@ -38,7 +40,7 @@ class TeamComponent:
         print(f"    Loading play-by-play data {datetime.datetime.now()}")
 
         data = pd.concat([get_play_by_play(season, self.season_type) for season in self.load_seasons])
-        schedules = get_schedules(self.load_seasons, self.season_type)
+        schedules = self.schedule if self.schedule is not None else get_schedules(self.load_seasons, self.season_type)
         if self.season_type == 'POST':
             schedules = schedules[schedules.game_type != 'REG']
 
@@ -59,19 +61,20 @@ class TeamComponent:
         Main pipeline to process and merge team-level features.
         Returns a DataFrame of enriched team features.
         """
-        epa = make_score_feature(self.db['schedule'])
-        a = make_weekly_avg_group_features(self.db['team_stats'], self.db['opp_stats'])
-        b = make_rushing_epa(self.db['pbp'])
-        c = make_passing_epa(self.db['pbp'])
-        d = make_avg_penalty_group_features(self.db['pbp'])
-        e = make_normal_play_group_features(self.db['pbp'])
-        f = make_general_group_features(self.db['pbp'])
-        g = make_qtr_score_group_features(self.db['pbp'], self.db['schedule'])
+        history = TeamHistory(self.db['schedule'])
+        epa = make_score_feature(self.db['schedule'], include_pending=True, history=history)
+        a = make_weekly_avg_group_features(self.db['team_stats'], self.db['opp_stats'], history)
+        b = make_rushing_epa(self.db['pbp'], history)
+        c = make_passing_epa(self.db['pbp'], history)
+        d = make_avg_penalty_group_features(self.db['pbp'], history)
+        e = make_normal_play_group_features(self.db['pbp'], history)
+        f = make_general_group_features(self.db['pbp'], history)
+        g = make_qtr_score_group_features(self.db['pbp'], self.db['schedule'], history)
 
         groups = [
             a, b, c, d, e, f, g
         ]
 
         for group in groups:
-            epa = pd.merge(epa, group, on=['team', 'season', 'week'], how='left')
+            epa = pd.merge(epa, group, on=['team', 'season', 'week'], how='left', validate='one_to_one')
         return epa.copy()

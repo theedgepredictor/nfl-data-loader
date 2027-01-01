@@ -34,7 +34,7 @@ WATSON_SCHEMA = {
 
 
 
-def get_player_watson_projections(season):
+def get_player_watson_projections(season, *, keep_observations=False):
         df = read_parquet_or_none(f'https://github.com/theedgepredictor/fantasy-data-pump/raw/main/processed/football/nfl/watson/{season}.parquet')
         if df is None:
             return pd.DataFrame({column: pd.Series(dtype=dtype) for column, dtype in WATSON_SCHEMA.items()})
@@ -46,4 +46,5 @@ def get_player_watson_projections(season):
         df = df.rename(columns={'player_id': 'espn_id'})
         df['player_id'] = df['espn_id'].map({**T_ESPN_TO_PLAYERID, **p_id_dict})
 
-        return df[list(WATSON_SCHEMA)].drop_duplicates(['player_id','espn_id','season','week'])
+        df = df[list(WATSON_SCHEMA)]
+        return df if keep_observations else df.drop_duplicates(['player_id','espn_id','season','week'])

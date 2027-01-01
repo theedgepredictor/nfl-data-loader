@@ -1,7 +1,7 @@
 from nfl_data_loader.workflows.transforms.general.general import make_avg_group_features
 
 
-def make_normal_play_group_features(data):
+def make_normal_play_group_features(data, history=None):
     ## Create General features for rolling avgs
     general_features_dict = {
         'first_down': 'sum',
@@ -32,7 +32,7 @@ def make_normal_play_group_features(data):
         (~data['down'].isna()) &
         (data['play_type'].isin(['pass', 'qb_kneel', 'qb_spike', 'run']))
         ].copy()
-    general_features = make_avg_group_features(general_features, general_features_dict)
+    general_features = make_avg_group_features(general_features, general_features_dict, history)
     ## make down percentages
     general_features['avg_third_down_percentage_offense'] = general_features.apply(
         lambda row: row['avg_third_down_converted_offense'] / (row['avg_third_down_converted_offense'] + row['avg_third_down_failed_offense'])
@@ -65,7 +65,7 @@ def make_normal_play_group_features(data):
     })
     return general_features
 
-def make_general_group_features(data):
+def make_general_group_features(data, history=None):
     """
     Unfiltered play by play data features for offense and defense
 
@@ -100,7 +100,7 @@ def make_general_group_features(data):
     data['field_goal_distance'] = None
     data.loc[data['field_goal_attempt']==1, 'field_goal_distance'] = data.loc[data['field_goal_attempt']==1, 'kick_distance']
 
-    general_features = make_avg_group_features(data, group_features_dict)
+    general_features = make_avg_group_features(data, group_features_dict, history)
     general_features['avg_field_goal_percentage_offense'] = general_features.apply(
         lambda row: row['avg_field_goal_made_offense'] / (row['avg_field_goal_attempt_offense'])
         if (row['avg_field_goal_attempt_offense']) > 0 else 0,

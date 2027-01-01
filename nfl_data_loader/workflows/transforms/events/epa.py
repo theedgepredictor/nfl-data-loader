@@ -1,7 +1,7 @@
 from nfl_data_loader.workflows.transforms.general.averages import dynamic_window_ewma
 
 
-def make_rushing_epa(data):
+def make_rushing_epa(data, history=None):
     """
     Calculate the rushing EPA for both offense and defense with dynamic window EWMA.
 
@@ -17,6 +17,9 @@ def make_rushing_epa(data):
 
     rushing_defense_epa = data.loc[data['rush_attempt'] == 1, :] \
         .groupby(['defteam', 'season', 'week'], as_index=False)['epa'].mean()
+
+    if history is not None:
+        return _asof_epa(history, rushing_offense_epa, rushing_defense_epa, 'rushing')
 
     # Lag EPA one period back
     rushing_offense_epa['epa_shifted'] = rushing_offense_epa.groupby('posteam')['epa'].shift()
@@ -40,7 +43,7 @@ def make_rushing_epa(data):
     return rushing_epa[features]
 
 
-def make_passing_epa(data):
+def make_passing_epa(data, history=None):
     """
     Calculate the passing EPA for both offense and defense with dynamic window EWMA.
 
@@ -56,6 +59,9 @@ def make_passing_epa(data):
 
     passing_defense_epa = data.loc[(data['play_type'].isin(['pass', 'qb_spike'])), :] \
         .groupby(['defteam', 'season', 'week'], as_index=False)['epa'].mean()
+
+    if history is not None:
+        return _asof_epa(history, passing_offense_epa, passing_defense_epa, 'passing')
 
     # Lag EPA one period back
     passing_offense_epa['epa_shifted'] = passing_offense_epa.groupby('posteam')['epa'].shift()
@@ -76,3 +82,10 @@ def make_passing_epa(data):
     features = [column for column in passing_epa.columns if 'ewma' in column] + ['team', 'season', 'week']
 
     return passing_epa[features]
+
+
+def _asof_epa(history, offense, defense, kind):
+    off = offense.rename(columns={'posteam': 'team', 'epa': f'ewma_{kind}_offense'})
+    deff = defense.rename(columns={'defteam': 'team', 'epa': f'ewma_{kind}_defense'})
+    return history.evaluate(off.merge(deff, on=['team', 'season', 'week'], how='outer',
+                                      validate='one_to_one'), mode='epa')
