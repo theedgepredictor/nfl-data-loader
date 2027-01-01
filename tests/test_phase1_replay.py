@@ -78,6 +78,9 @@ def test_missing_latest_feed_row_is_unavailable_but_a_game_without_penalties_cou
         result = history.aggregate(stats, method=method).query("team == 'SEA'").set_index("week")
         assert result.loc[2, "passing_yards"] == 310
         assert result.loc[[3, 4], "passing_yards"].isna().all()
+        with_gap = pd.concat([stats, stats.assign(week=3, passing_yards=250)], ignore_index=True)
+        result = history.aggregate(with_gap, method=method).query("team == 'SEA'").set_index("week")
+        assert pd.isna(result.loc[4, "passing_yards"])
 
 
 def test_reschedule_preserves_permanent_game_id_and_changes_cutoff():

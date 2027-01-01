@@ -46,11 +46,11 @@ class TeamGameHistory:
                     prior = prior[prior.get_level_values("season") == season]
                 elif method == "mean":
                     prior = prior[-(18 if season >= 2021 else 17):]
-            # Do not publish a stale average while the latest game's statistics are missing.
-            if prior.empty or prior[-1] not in values.index:
+            # Missing games cannot silently change the observations in a rolling window.
+            if prior.empty or not prior.isin(values.index).all():
                 rows.append([float("nan")] * len(values.columns))
                 continue
-            eligible = values.loc[prior[prior.isin(values.index)]]
+            eligible = values.loc[prior]
             if method in ("score", "ewma"):
                 rows.append(eligible.ewm(span=max(10, week)).mean().iloc[-1].tolist())
             elif method == "cover":

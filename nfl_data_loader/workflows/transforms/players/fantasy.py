@@ -56,9 +56,11 @@ def match_ecr(ecr, players):
                 ecr.at[row.Index, "espn_id"] = pool.at[matches[0][2], "espn_id"]
                 continue
             if matches:
-                print(f"    Fantasy ECR ambiguous {key} {row.mergename!r}: {matches}")
+                candidates = [(candidate, score, pool.at[index, "espn_id"]) for candidate, score, index in matches]
+                print(f"    Fantasy ECR ambiguous {key} {row.mergename!r}: {candidates}")
         elif len(exact) > 1:
-            print(f"    Fantasy ECR ambiguous {key} {row.mergename!r}: {exact.tolist()}")
+            candidate_ids = pool.loc[exact.index, "espn_id"].tolist()
+            print(f"    Fantasy ECR ambiguous {key} {row.mergename!r}: ESPN IDs {candidate_ids}")
     report("ECR", "unmapped", ecr[ecr.espn_id.isna()])
     resolved = ecr[ecr.espn_id.notna()].merge(
         players[[*KEYS, "team", "player_id"]].rename(columns={"player_id": "espn_gsis"}),
