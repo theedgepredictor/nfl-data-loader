@@ -1,7 +1,8 @@
+from nfl_data_loader.workflows.transforms.events.history import TeamGameHistory
 from nfl_data_loader.utils.formatters.general import df_rename_fold
 
 
-def make_cover_feature(schedule):
+def make_cover_feature(schedule, *, schedule_source=None):
     """
     Calculate the cover feature for both the team (home or away) and whether the game went under.
 
@@ -34,9 +35,19 @@ def make_cover_feature(schedule):
         # Pending games and missing lines do not consume a slot in the ten-game history.
         return values.dropna().rolling(10, min_periods=1).mean().reindex(values.index).ffill().shift(1)
 
-    teams = folded_df.groupby('team', sort=False)
-    folded_df['rolling_team_cover'] = teams['team_covered'].transform(prior_rate)
-    folded_df['rolling_under_cover'] = teams['under_covered'].transform(prior_rate)
+    if schedule_source is None:
+        teams = folded_df.groupby('team', sort=False)
+        folded_df['rolling_team_cover'] = teams['team_covered'].transform(prior_rate)
+        folded_df['rolling_under_cover'] = teams['under_covered'].transform(prior_rate)
+    else:
+        keys = ['team', 'season', 'week']
+        rates = TeamGameHistory(schedule_source).aggregate(
+            folded_df[[*keys, 'team_covered', 'under_covered']].rename(columns={
+                'team_covered': 'rolling_team_cover', 'under_covered': 'rolling_under_cover',
+            }),
+            method="cover",
+        )
+        folded_df = folded_df.merge(rates, on=keys, validate='one_to_one')
     home_a = folded_df[folded_df.ishome == True][['season', 'week', 'team', 'rolling_team_cover', 'rolling_under_cover']].rename(columns={'team': 'home_team', 'rolling_team_cover': 'home_rolling_spread_cover', 'rolling_under_cover': 'home_rolling_under_cover'})
     away_a = folded_df[folded_df.ishome == False][['season', 'week', 'team', 'rolling_team_cover', 'rolling_under_cover']].rename(columns={'team': 'away_team', 'rolling_team_cover': 'away_rolling_spread_cover', 'rolling_under_cover': 'away_rolling_under_cover'})
     return away_a, home_a

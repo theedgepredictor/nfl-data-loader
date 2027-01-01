@@ -1,6 +1,7 @@
+import numpy as np
 import pandas as pd
 
-from nfl_data_loader.workflows.transforms.events.history import TEAM_KEYS, TeamHistory
+from nfl_data_loader.workflows.transforms.events.history import KEYS, TeamGameHistory
 from nfl_data_loader.workflows.transforms.general.general import make_avg_group_features
 
 
@@ -9,24 +10,36 @@ FINAL_SCORES = ["home_score", "away_score"]
 SCORE_FEATURES = ["ewma_score_offense", "ewma_score_defense"]
 
 
-def make_score_feature(schedule, *, include_pending=False, history=None):
-    """Evaluate the adjusted score EWMA from finals eligible at each kickoff."""
-    if history is None:
-        history = TeamHistory(schedule)
+def make_score_feature(schedule, *, history=None):
+    """Build score EWMA from schedule finals eligible before each game."""
     finals = schedule.dropna(subset=FINAL_SCORES)
-    scores = pd.concat([
+    teams = pd.concat([
         finals[["season", "week", f"{side}_team", f"{side}_score", f"{opp}_score"]]
         .rename(columns={f"{side}_team": "team", f"{side}_score": SCORE_FEATURES[0],
                          f"{opp}_score": SCORE_FEATURES[1]})
         for side, opp in (("home", "away"), ("away", "home"))
-    ], ignore_index=True)
-    result = history.evaluate(scores, mode="score")
-    if not include_pending:
-        result = result.merge(scores[TEAM_KEYS], on=TEAM_KEYS, validate="one_to_one")
-    return result[[*SCORE_FEATURES, *TEAM_KEYS]]
+    ], ignore_index=True).sort_values(KEYS).reset_index(drop=True)
+    if history is None and {"gameday", "gametime"}.issubset(schedule):
+        history = TeamGameHistory(schedule)
+    if history is not None:
+        return history.aggregate(teams, method="score")
+
+    # Historical fixture callers may supply only season and week.
+    features = teams[KEYS].copy()
+    features[SCORE_FEATURES] = np.nan
+    for _, games in teams.groupby("team"):
+        for row in games.itertuples():
+            prior = games[games.index < row.Index]
+            if row.week != 1:
+                prior = prior[prior.season.eq(row.season)]
+            if not prior.empty:
+                features.loc[row.Index, SCORE_FEATURES] = (
+                    prior[SCORE_FEATURES].ewm(span=max(10, row.week)).mean().iloc[-1].to_numpy()
+                )
+    return features
 
 
-def make_qtr_score_group_features(plays, schedule, history=None):
+def make_qtr_score_group_features(plays, schedule, *, history=None):
     """Use game-wide quarter-end totals and reconcile them to a schedule final."""
     score = ["total_home_score", "total_away_score"]
     quarters = plays.dropna(subset=["qtr", *score]).sort_values("play_id")
@@ -63,4 +76,4 @@ def make_qtr_score_group_features(plays, schedule, history=None):
         return pd.DataFrame(columns=["team", "season", "week", *[
             f"avg_{column}_{side}" for column in table for side in ("offense", "defense")
         ]])
-    return make_avg_group_features(table.reset_index(), dict.fromkeys(table.columns, "mean"), history)
+    return make_avg_group_features(table.reset_index(), dict.fromkeys(table.columns, "mean"), history=history)

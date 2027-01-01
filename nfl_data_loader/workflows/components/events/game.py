@@ -35,7 +35,7 @@ class GameComponent:
         """
         print(f"    Loading schedule data {datetime.datetime.now()}")
         schedule = self.schedule if self.schedule is not None else get_schedules(self.load_seasons, self.season_type)
-        elo = get_qb_elo(self.load_seasons, self.season_type)
+        elo = get_qb_elo(self.load_seasons, self.season_type, schedule=schedule)
 
         return {
             'games': schedule,
@@ -140,7 +140,7 @@ class GameComponent:
         """
         Adds rolling cover features (e.g., rolling average Vegas cover) to the game DataFrame.
         """
-        away_a, home_a = make_cover_feature(df)
+        away_a, home_a = make_cover_feature(df, schedule_source=self.db['games'])
         df = df.merge(away_a, on=['season', 'week', 'away_team'], how='left').merge(home_a, on=['season', 'week', 'home_team'], how='left')
         return df
 

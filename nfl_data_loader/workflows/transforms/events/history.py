@@ -1,62 +1,68 @@
-import numpy as np
+"""Schedule-aligned team histories shared by the event transforms."""
+
 import pandas as pd
 
 from nfl_data_loader.api.sources.events.games.games import schedule_kickoff
 
 
-TEAM_KEYS = ["team", "season", "week"]
+KEYS = ["team", "season", "week"]
 
 
-class TeamHistory:
-    """Resolve prior eligible games once for all team aggregates on the schedule spine."""
-
+class TeamGameHistory:
     def __init__(self, schedule):
-        schedule = schedule.copy()
-        dated = {"gameday", "gametime"}.issubset(schedule)
-        if dated:
-            schedule["kickoff"] = schedule_kickoff(schedule)
-            # shortcut: use next Eastern midnight for undated finals until the feed supplies final timestamps.
-            next_day = pd.to_datetime(schedule["gameday"]) + pd.Timedelta(days=1)
-            available = next_day.dt.tz_localize("America/New_York").dt.tz_convert("UTC")
-            if "final_available_at" in schedule:
-                available = pd.to_datetime(schedule["final_available_at"], format="mixed",
-                                           utc=True, errors="coerce").fillna(available)
-            schedule["available"] = available
-        schedule["finished"] = schedule[["home_score", "away_score"]].notna().all(axis=1)
-        columns = ["season", "week", "finished", * (["kickoff", "available"] if dated else [])]
+        kickoff = schedule_kickoff(schedule)
+        # shortcut: use next Eastern midnight for undated finals, until the feed supplies final timestamps.
+        next_day = pd.to_datetime(schedule.gameday, errors="coerce") + pd.Timedelta(days=1)
+        available = next_day.dt.tz_localize("America/New_York").dt.tz_convert("UTC")
+        if "final_available_at" in schedule:
+            observed = schedule.final_available_at
+            has_offset = observed.astype("string").str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", na=False)
+            final_time = pd.to_datetime(observed.where(has_offset), format="mixed", utc=True, errors="coerce")
+            available = final_time.where(observed.notna(), available)
+        available = available.where(available.gt(kickoff))
+        finished = schedule[["home_score", "away_score"]].notna().all(axis=1)
+        schedule = schedule.assign(kickoff=kickoff, available=available.where(finished))
         sides = pd.concat([
-            schedule[[*columns, f"{side}_team"]].rename(columns={f"{side}_team": "team"})
+            schedule[["season", "week", f"{side}_team", "kickoff", "available"]]
+            .rename(columns={f"{side}_team": "team"})
             for side in ("home", "away")
-        ], ignore_index=True).sort_values(["team", *(["kickoff"] if dated else []), "season", "week"])
-        self.index = pd.MultiIndex.from_frame(sides[TEAM_KEYS])
-        if not self.index.is_unique:
-            raise ValueError("More than one scheduled game for a team in the same week")
+        ], ignore_index=True)
+        if sides.duplicated(KEYS).any():
+            raise ValueError("Ambiguous schedule for team, season and week")
+        sides = sides.sort_values("kickoff").set_index(KEYS)
+        self.sides = sides
         self.prior = {}
-        for _, team in sides.groupby("team", sort=False):
-            finals = team[team.finished]
-            for row in team.itertuples():
-                if dated:
-                    eligible = finals[finals.kickoff.lt(row.kickoff) & finals.available.lt(row.kickoff)]
-                else:
-                    eligible = finals[finals.season.lt(row.season) |
-                                      (finals.season.eq(row.season) & finals.week.lt(row.week))]
-                self.prior[row.team, row.season, row.week] = pd.MultiIndex.from_frame(eligible[TEAM_KEYS])
+        for _, games in sides.groupby(level="team", sort=False):
+            for key, row in games.iterrows():
+                eligible = games.kickoff.lt(row.kickoff) & games.available.lt(row.kickoff)
+                self.prior[key] = games.index[eligible]
 
-    def evaluate(self, values, *, mode="mean"):
-        """Evaluate weekly averages or the existing dynamic-span EPA and score EWMAs."""
-        values = values.set_index(TEAM_KEYS).apply(pd.to_numeric, errors="coerce")
-        result = []
-        for key, eligible in self.prior.items():
+    def aggregate(self, values, *, method="mean"):
+        values = values.set_index(KEYS)
+        rows = []
+        for key, prior in self.prior.items():
             _, season, week = key
-            if week != 1 and mode in {"mean", "score"}:
-                eligible = eligible[eligible.get_level_values("season") == season]
-            history = values.reindex(eligible)
-            if mode == "mean":
-                if week == 1:
-                    history = history.tail(18 if season >= 2021 else 17)
-                result.append(history.mean().to_numpy())
-            elif history.empty:
-                result.append(np.full(len(values.columns), np.nan))
+            eligible = values.loc[prior[prior.isin(values.index)]]
+            if method == "mean" or method == "score":
+                if week != 1:
+                    eligible = eligible[eligible.index.get_level_values("season") == season]
+                elif method == "mean":
+                    eligible = eligible.tail(18 if season >= 2021 else 17)
+            if eligible.empty:
+                rows.append([float("nan")] * len(values.columns))
+            elif method in ("score", "ewma"):
+                rows.append(eligible.ewm(span=max(10, week)).mean().iloc[-1].tolist())
+            elif method == "cover":
+                rows.append([eligible[col].dropna().tail(10).mean() for col in eligible])
             else:
-                result.append(history.ewm(span=max(10, week), ignore_na=True).mean().iloc[-1].to_numpy())
-        return pd.DataFrame(result, index=self.index, columns=values.columns).reset_index()
+                rows.append(eligible.mean().tolist())
+        index = pd.MultiIndex.from_tuples(list(self.prior), names=KEYS)
+        return pd.DataFrame(rows, index=index, columns=values.columns).reset_index()
+
+    def average_sides(self, offense, defense, *, method="mean"):
+        sides = []
+        for side, stats, team in (("offense", offense, "posteam"), ("defense", defense, "defteam")):
+            values = stats.rename(columns={team: "team"})
+            features = self.aggregate(values, method=method)
+            sides.append(features.rename(columns={col: f"{col}_{side}" for col in features if col not in KEYS}))
+        return sides[0].merge(sides[1], on=KEYS, validate="one_to_one")

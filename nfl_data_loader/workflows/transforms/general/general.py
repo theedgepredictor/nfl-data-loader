@@ -281,7 +281,7 @@ def stat_collection(year, season_type="REG", mode='team'):
     return df[TEAM_STATS] if mode in ['team', 'opponent'] else df
 
 
-def make_avg_group_features(data, group_features_dict, history=None):
+def make_avg_group_features(data, group_features_dict, *, history=None):
     """
     Calculate dynamic window avg for multiple attributes (like epa, rushing_yards, etc.) for both offense and defense.
 
@@ -294,15 +294,10 @@ def make_avg_group_features(data, group_features_dict, history=None):
     """
 
     if history is not None:
-        keys = ['team', 'season', 'week']
-        sides = []
-        for column, unit in [('posteam', 'offense'), ('defteam', 'defense')]:
-            per_game = data.groupby([column, 'season', 'week'], as_index=False).agg(group_features_dict)
-            per_game = per_game.rename(columns={column: 'team', **{
-                attr: f'avg_{attr}_{unit}' for attr in group_features_dict
-            }})
-            sides.append(per_game)
-        return history.evaluate(sides[0].merge(sides[1], on=keys, how='outer', validate='one_to_one'))
+        offense = data.groupby(["posteam", "season", "week"], as_index=False).agg(group_features_dict)
+        defense = data.groupby(["defteam", "season", "week"], as_index=False).agg(group_features_dict)
+        names = {attr: f"avg_{attr}" for attr in group_features_dict}
+        return history.average_sides(offense.rename(columns=names), defense.rename(columns=names))
 
     features = pd.DataFrame()
 

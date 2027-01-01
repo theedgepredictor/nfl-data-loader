@@ -3,18 +3,12 @@ from rapidfuzz import fuzz, process
 
 from nfl_data_loader.api.sources.events.games.games import schedule_kickoff
 from nfl_data_loader.utils.formatters.reformat_team_name import team_id_repl
+from nfl_data_loader.utils.utils import clean_player_names
 
 
 KEYS = ["season", "week", "espn_id"]
 TEAM_KEYS = ["season", "week", "team"]
 PROJECTION_METADATA = {*KEYS, "player_id", "name", "position", "team"}
-
-
-def observed_at(values):
-    # A timestamp without an offset has no reliable instant.
-    values = values.astype("string")
-    has_offset = values.str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", na=False)
-    return pd.to_datetime(values.where(has_offset), format="mixed", utc=True, errors="coerce")
 
 
 def report(source, reason, rows):
@@ -32,6 +26,7 @@ def unique_observations(rows, keys, source):
 
 def match_ecr(ecr, players):
     ecr = team_id_repl(ecr.copy())
+    ecr["espn_id"] = pd.to_numeric(ecr.espn_id, errors="coerce").astype("Int64")
     ecr["pos"] = ecr["pos"].replace({"DST": "D/ST"})
     by_gsis = players[[*TEAM_KEYS, "player_id", "espn_id"]].dropna(subset=["player_id"]).drop_duplicates()
     by_gsis = by_gsis[~by_gsis.duplicated([*TEAM_KEYS, "player_id"], keep=False)]
@@ -48,8 +43,8 @@ def match_ecr(ecr, players):
         if key not in pools.groups or not isinstance(row.mergename, str):
             continue
         pool = pools.get_group(key)
-        names = pool["name"].fillna("").str.casefold().str.replace(r"[^\w\s]", "", regex=True)
-        name = pd.Series([row.mergename]).str.casefold().str.replace(r"[^\w\s]", "", regex=True).iat[0]
+        names = clean_player_names(pool["name"].fillna(""), lowercase=True)
+        name = clean_player_names(pd.Series([row.mergename]), lowercase=True).iat[0]
         exact = names[names.eq(name)]
         if len(exact) == 1:
             ecr.at[row.Index, "espn_id"] = pool.at[exact.index[0], "espn_id"]
@@ -65,11 +60,25 @@ def match_ecr(ecr, players):
         elif len(exact) > 1:
             print(f"    Fantasy ECR ambiguous {key} {row.mergename!r}: {exact.tolist()}")
     report("ECR", "unmapped", ecr[ecr.espn_id.isna()])
-    return ecr[ecr.espn_id.notna()]
+    resolved = ecr[ecr.espn_id.notna()].merge(
+        players[[*KEYS, "team", "player_id"]].rename(columns={"player_id": "espn_gsis"}),
+        on=[*KEYS, "team"], how="left", validate="many_to_one"
+    )
+    conflicting = resolved.player_id.notna() & resolved.espn_gsis.notna() & resolved.player_id.ne(resolved.espn_gsis)
+    report("ECR", "conflicting_gsis_id", resolved[conflicting])
+    return resolved[~conflicting].drop(columns="espn_gsis")
+
+
+def provider_timestamp(values):
+    """Do not infer a timezone for a provider's naive timestamp."""
+    has_offset = values.astype("string").str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", na=False)
+    return pd.to_datetime(values.where(has_offset), format="mixed", utc=True, errors="coerce")
 
 
 def pregame_fantasy(projections, watson, ecr, schedule):
     """Join eligible observations to a unique player-week and its team kickoff."""
+    if projections.empty:
+        raise ValueError("No ESPN fantasy projection rows returned")
     schedule = schedule.assign(kickoff=schedule_kickoff(schedule))
     sides = pd.concat([
         schedule[["season", "week", f"{side}_team", "kickoff"]].rename(columns={f"{side}_team": "team"})
@@ -78,17 +87,21 @@ def pregame_fantasy(projections, watson, ecr, schedule):
     sides = unique_observations(sides, TEAM_KEYS, "schedule")
 
     report("ESPN", "missing_provider_id", projections[projections.espn_id.isna()])
-    players = unique_observations(projections.dropna(subset=["espn_id"]), KEYS, "ESPN")
+    candidates = projections.dropna(subset=["espn_id"]).merge(sides, on=TEAM_KEYS, how="left", validate="many_to_one")
+    report("ESPN", "missing_team_kickoff", candidates[candidates.kickoff.isna()])
+    candidates = candidates[candidates.kickoff.notna()].copy()
+    timestamp = candidates.get("projection_observed_at", pd.Series(pd.NA, index=candidates.index))
+    candidates["projection_observed_at"] = provider_timestamp(timestamp)
+    eligible = candidates.projection_observed_at.lt(candidates.kickoff)
+    report("ESPN", "untimed_or_late_projection", candidates[~eligible])
+    timed = unique_observations(candidates[eligible], [*KEYS, "projection_observed_at"], "ESPN")
+    timed = timed.sort_values("projection_observed_at").drop_duplicates(KEYS, keep="last")
+    metadata = [col for col in candidates if col in PROJECTION_METADATA or col == "kickoff"]
+    identities = unique_observations(candidates[~eligible][metadata], KEYS, "ESPN identity")
+    identities = identities.merge(timed[KEYS], on=KEYS, how="left", indicator=True)
+    identities = identities[identities.pop("_merge").eq("left_only")]
+    players = pd.concat([timed, identities.reindex(columns=timed.columns)], ignore_index=True)
     report("ESPN", "missing_gsis", players[players.player_id.isna()])
-    players = players.merge(sides, on=TEAM_KEYS, how="left", validate="many_to_one")
-    report("ESPN", "missing_team_kickoff", players[players.kickoff.isna()])
-    players = players[players.kickoff.notna()].copy()
-    timestamp = players.pop("projection_observed_at") if "projection_observed_at" in players else None
-    observed = observed_at(pd.Series(timestamp, index=players.index))
-    eligible = observed.lt(players.kickoff)
-    report("ESPN", "untimed_or_late_projection", players[~eligible])
-    projection_values = list(players.columns.difference([*PROJECTION_METADATA, "kickoff"]))
-    players[projection_values] = players[projection_values].where(eligible, axis=0)
 
     ecr = match_ecr(ecr, players)
     ecr = ecr.merge(players[[*KEYS, "team", "kickoff"]], on=[*KEYS, "team"], how="left", validate="many_to_one")
@@ -101,17 +114,15 @@ def pregame_fantasy(projections, watson, ecr, schedule):
     ecr = ecr.sort_values("_observed").drop_duplicates(KEYS, keep="last")
     ecr = ecr.drop(columns=["player_id", "pos", "team", "kickoff", "_observed"])
 
-    watson = watson.drop(columns="player_id").merge(
-        players[[*KEYS, "kickoff"]], on=KEYS, how="left", validate="many_to_one"
-    )
-    watson["_observed"] = observed_at(watson.data_timestamp)
-    watson_ok = watson._observed.lt(watson.kickoff)
-    report("Watson", "untimed_or_late_projection", watson[~watson_ok])
-    watson = unique_observations(watson[watson_ok], [*KEYS, "_observed"], "Watson")
-    watson = watson.sort_values("_observed").drop_duplicates(KEYS, keep="last").drop(columns=["kickoff", "_observed"])
-
-    result = players.drop(columns="kickoff").merge(watson, on=KEYS, how="left", validate="one_to_one")
+    # The legacy Watson timestamp describes metadata only. The pump selects the
+    # projection and classifiers independently, so their availability is unknown.
+    report("Watson", "missing_payload_timestamps", watson)
+    result = players.merge(watson.drop(columns="player_id").iloc[:0], on=KEYS, how="left", validate="one_to_one")
     result = result.merge(ecr, on=KEYS, how="left", validate="one_to_one")
+    known_gsis = result.player_id.notna()
+    conflicts = result.duplicated(["season", "week", "player_id"], keep=False) & known_gsis
+    report("ESPN", "conflicting_gsis_id", result[conflicts])
+    result = result[~conflicts].copy()
     report("ESPN", "published_player_rows", result)
     report("ESPN", "usable_projections", result[result.projected_points.notna()])
     report("ECR", "usable_rankings", result[result.ecr.notna()])

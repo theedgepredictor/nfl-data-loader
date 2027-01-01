@@ -6,16 +6,18 @@ from nfl_data_loader.utils.formatters.reformat_team_name import team_id_repl
 
 def schedule_kickoff(schedule):
     """Convert nflverse's Eastern schedule times to UTC."""
-    local = pd.to_datetime(schedule["gameday"] + " " + schedule["gametime"], errors="coerce")
+    local = pd.to_datetime(schedule["gameday"].astype("string") + " " + schedule["gametime"].astype("string"), errors="coerce")
     return local.dt.tz_localize("America/New_York", ambiguous="NaT", nonexistent="NaT").dt.tz_convert("UTC")
 
 
 def edge_game_ids(schedule):
     """Anchor Edge Predictor IDs to the stable ESPN event key."""
-    espn = pd.to_numeric(schedule['espn'], errors='coerce').astype('Int64').astype('string')
+    espn = pd.to_numeric(schedule.get('espn', pd.Series(index=schedule.index, dtype='Int64')),
+                         errors='coerce').astype('Int64').astype('string')
     ids = 'tep-nfl-espn-' + espn
-    if ids.dropna().duplicated().any():
-        raise ValueError('Ambiguous ESPN event IDs in the NFL schedule')
+    duplicates = ids.notna() & ids.duplicated(keep=False)
+    if duplicates.any():
+        raise ValueError(f'Ambiguous ESPN event IDs: {ids[duplicates].unique().tolist()}')
     return ids
 
 

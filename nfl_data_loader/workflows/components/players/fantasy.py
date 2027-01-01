@@ -31,13 +31,17 @@ class PlayerFantasyComponent:
         Returns dict of DataFrames with harmonized keys/dtypes.
         """
         print(f"    Loading fantasy projections data [{datetime.datetime.now()}]")
-        projections = pd.concat(get_player_fantasy_projections(season, mode='weekly', group='ALL') for season in self.load_seasons)
+        observation_options = {"keep_observations": True} if self.schedule is not None else {}
+        projections = pd.concat(
+            get_player_fantasy_projections(season, mode='weekly', group='ALL', **observation_options)
+            for season in self.load_seasons
+        )
         print(f"    Loading Watson projections data [{datetime.datetime.now()}]")
         watson = pd.concat(get_player_watson_projections(season, keep_observations=self.schedule is not None)
                            for season in self.load_seasons)
 
         print(f"    Loading FantasyPros ECR data [{datetime.datetime.now()}]")
-        ecr_options = {"include_unmapped": True} if self.schedule is not None else {}
+        ecr_options = {"include_unmapped": True, "schedule": self.schedule} if self.schedule is not None else {}
         ecr = get_fantasypros_ecr(self.load_seasons, **ecr_options)
 
         self.db = {

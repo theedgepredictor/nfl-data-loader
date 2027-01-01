@@ -73,7 +73,7 @@ T_MERGENAME_TO_PLAYERID = {
     "Indianapolis Colts":      "00-IND16011",
 }
 
-def get_player_fantasy_projections(season, mode='weekly', group='OFF', score_mode='HALF'):
+def get_player_fantasy_projections(season, mode='weekly', group='OFF', score_mode='HALF', *, keep_observations=False):
     """
     Fetches fantasy projections for players based on position group and timeframe.
     """
@@ -184,7 +184,9 @@ def get_player_fantasy_projections(season, mode='weekly', group='OFF', score_mod
         stat_cols = [col for col in potential_stat_cols if col in df.columns]
 
         meta_cols = season_meta+['projected_points'] if mode == 'season' else weekly_meta
-        if mode == 'weekly' and 'projection_observed_at' in df:
+        if mode == 'weekly' and keep_observations:
+            if 'projection_observed_at' not in df:
+                df['projection_observed_at'] = df.get('last_updated')
             meta_cols = [*meta_cols, 'projection_observed_at']
         all_cols = meta_cols + stat_cols
         df = df[all_cols]

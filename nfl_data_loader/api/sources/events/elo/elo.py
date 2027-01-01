@@ -18,13 +18,15 @@ def get_elo(season):
         return pd.DataFrame()
 
 
-def get_qb_elo(seasons, season_type='REG'):
+def get_qb_elo(seasons, season_type='REG', *, schedule=None):
     """
     Fetches and projects QB Elo ratings for the given seasons.
     If future weeks are missing, projects Elo using regression to mean and previous week's values.
     Returns a DataFrame of game-level QB Elo features.
     """
-    df = get_schedules(seasons, season_type=None)[['game_id', 'game_type', 'season', 'week', 'home_team', 'away_team']]
+    if schedule is None:
+        schedule = get_schedules(seasons, season_type=None)
+    df = schedule[['game_id', 'game_type', 'season', 'week', 'home_team', 'away_team']]
 
     elo_df = pd.read_csv("https://raw.githubusercontent.com/greerreNFL/nfeloqb/main/qb_elos.csv")
     elo_df = elo_df[elo_df.season.isin(seasons)].copy()

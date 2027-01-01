@@ -7,7 +7,7 @@ from nfl_data_loader.utils.utils import find_year_for_season
 from nfl_data_loader.utils.formatters.reformat_team_name import team_id_repl
 
 
-def get_fantasypros_ecr(seasons, *, include_unmapped=False):
+def get_fantasypros_ecr(seasons, *, include_unmapped=False, schedule=None):
     url = "https://raw.githubusercontent.com/dynastyprocess/data/master/files/db_fpecr.parquet"
     df = pd.read_parquet(url)
 
@@ -39,7 +39,16 @@ def get_fantasypros_ecr(seasons, *, include_unmapped=False):
     date_week_map = {}
     for season in seasons:
 
-        detailed_weeks_map = get_detailed_weeks_for_season(season)
+        if schedule is None:
+            detailed_weeks_map = get_detailed_weeks_for_season(season)
+        else:
+            days = schedule[schedule.season.eq(season)].assign(day=lambda games: pd.to_datetime(games.gameday))
+            slates = days.groupby('week').day.agg(['min', 'max']).sort_index()
+            # A postponed game cannot consume the ranking window of the next slate.
+            before_next = slates['min'].shift(-1) - pd.Timedelta(days=1)
+            end = slates['max'].where(before_next.isna() | slates['max'].le(before_next), before_next).cummax()
+            start = end.shift().add(pd.Timedelta(days=1)).fillna(days.day.min())
+            detailed_weeks_map = pd.DataFrame({'start_date': start, 'end_date': end}).reset_index().to_dict('records')
         for date in df['scrape_date'][df.season == season].copy().dt.date.unique():
             date_week_map[date.strftime('%Y-%m-%d')] = 0  # Default to week 0 if no match found (these are preweek entries so this is treated as preseason)
             for week in detailed_weeks_map:
@@ -66,6 +75,14 @@ def get_fantasypros_ecr(seasons, *, include_unmapped=False):
 
     df = df[df['id'].notnull()].copy()
     df['id'] = df['id'].astype(int).astype(str)
+    if include_unmapped:
+        fp_join = fp_join.drop_duplicates()
+        ambiguous = fp_join.loc[fp_join.fantasypros_id.duplicated(keep=False), 'fantasypros_id'].unique()
+        conflicts = df[df.id.isin(ambiguous)]
+        for season, count in conflicts.groupby('season').size().items():
+            print(f"    Fantasy ECR season={season} ambiguous_provider_id: {count}")
+        df = df[~df.id.isin(ambiguous)]
+        fp_join = fp_join[~fp_join.fantasypros_id.isin(ambiguous)]
     df = df.merge(fp_join, left_on='id', right_on='fantasypros_id', how='left').drop(columns=['fantasypros_id', 'id'])
 
     # Select and return relevant columns
