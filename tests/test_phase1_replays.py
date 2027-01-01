@@ -42,7 +42,7 @@ def test_fantasy_uses_team_kickoff_and_keeps_one_row_per_player(capsys):
         (1, "a", "Jalen Test", "BUF", "2026-09-10T23:00Z"),
         (2, "b", "Josh Sample", "LAR", "2026-09-13T13:30Z"),
         (3, "c", "On Bye", "KC", None),
-        (4, "d", "Josh Somple", "LAR", None),
+        (4, "d", "Josh Somple", "LAR", "2026-09-12 20:00:00"),
     ], columns=["espn_id", "player_id", "name", "team", "projection_observed_at"])
     players = players.assign(season=2026, week=1, position="QB", projected_points=12.0)
     players = pd.concat([players, players.head(1)])
@@ -65,4 +65,5 @@ def test_fantasy_uses_team_kickoff_and_keeps_one_row_per_player(capsys):
     assert result.loc[1, ["projected_points", "projection_score", "ecr"]].tolist() == [12, 11, 8]
     assert result.loc[2, ["projected_points", "projection_score", "ecr"]].isna().all()
     assert result.loc[4, "ecr"] == 7
+    assert pd.isna(result.loc[4, "projected_points"])
     assert "ambiguous" in capsys.readouterr().out

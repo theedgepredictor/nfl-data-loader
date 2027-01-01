@@ -10,6 +10,13 @@ TEAM_KEYS = ["season", "week", "team"]
 PROJECTION_METADATA = {*KEYS, "player_id", "name", "position", "team"}
 
 
+def observed_at(values):
+    # A timestamp without an offset has no reliable instant.
+    values = values.astype("string")
+    has_offset = values.str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", na=False)
+    return pd.to_datetime(values.where(has_offset), format="mixed", utc=True, errors="coerce")
+
+
 def report(source, reason, rows):
     for season, count in rows.groupby("season").size().items():
         print(f"    Fantasy {source} season={season} {reason}: {count}")
@@ -77,7 +84,7 @@ def pregame_fantasy(projections, watson, ecr, schedule):
     report("ESPN", "missing_team_kickoff", players[players.kickoff.isna()])
     players = players[players.kickoff.notna()].copy()
     timestamp = players.pop("projection_observed_at") if "projection_observed_at" in players else None
-    observed = pd.to_datetime(pd.Series(timestamp, index=players.index), utc=True, errors="coerce")
+    observed = observed_at(pd.Series(timestamp, index=players.index))
     eligible = observed.lt(players.kickoff)
     report("ESPN", "untimed_or_late_projection", players[~eligible])
     projection_values = list(players.columns.difference([*PROJECTION_METADATA, "kickoff"]))
@@ -97,9 +104,7 @@ def pregame_fantasy(projections, watson, ecr, schedule):
     watson = watson.drop(columns="player_id").merge(
         players[[*KEYS, "kickoff"]], on=KEYS, how="left", validate="many_to_one"
     )
-    # A timestamp without an offset has no reliable instant.
-    has_offset = watson.data_timestamp.astype("string").str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", na=False)
-    watson["_observed"] = pd.to_datetime(watson.data_timestamp.where(has_offset), format="mixed", utc=True, errors="coerce")
+    watson["_observed"] = observed_at(watson.data_timestamp)
     watson_ok = watson._observed.lt(watson.kickoff)
     report("Watson", "untimed_or_late_projection", watson[~watson_ok])
     watson = unique_observations(watson[watson_ok], [*KEYS, "_observed"], "Watson")
