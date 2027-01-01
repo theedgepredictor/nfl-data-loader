@@ -89,7 +89,14 @@ def df_rename_exavg(df, t1_prefix=None, t2_prefix=None, t1_cols=None, t2_cols=No
             raise Exception('You must specify either prefix or cols')
         t1_cols = [i for i in df.columns if t1_prefix in i]
         t2_cols = [i for i in df.columns if t2_prefix in i]
-    for t1_col, t2_col in zip(t1_cols, t2_cols):
+    if not t1_prefix or not t2_prefix or t1_cols is None or t2_cols is None:
+        raise ValueError('Specify both metric markers and both column lists')
+    partners = [col.replace(t1_prefix, t2_prefix) for col in t1_cols]
+    if (len(set(partners)) != len(t1_cols) or len(t1_cols) != len(t2_cols)
+            or set(partners) != set(t2_cols) or set(t1_cols).intersection(t2_cols)
+            or not df.columns.is_unique or not set(t1_cols + t2_cols).issubset(df.columns)):
+        raise ValueError('Expected one matching column per metric on each side')
+    for t1_col, t2_col in zip(t1_cols, partners):
         if is_numeric_dtype(df[t1_col]) and is_numeric_dtype(df[t2_col]):
             df[f"exavg_{t1_col.replace(t1_prefix, sub_prefix)}"] = (df[t1_col] + df[t2_col]) / 2
     df_out = df.drop(columns=t1_cols + t2_cols)

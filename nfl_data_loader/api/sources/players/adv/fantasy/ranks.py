@@ -4,9 +4,10 @@ from nfl_data_loader.api.sources.players.adv.fantasy.projections import T_MERGEN
 from nfl_data_loader.api.sources.players.general.players import get_player_ids
 
 from nfl_data_loader.utils.utils import find_year_for_season
+from nfl_data_loader.utils.formatters.reformat_team_name import team_id_repl
 
 
-def get_fantasypros_ecr(seasons):
+def get_fantasypros_ecr(seasons, *, include_unmapped=False, schedule=None):
     url = "https://raw.githubusercontent.com/dynastyprocess/data/master/files/db_fpecr.parquet"
     df = pd.read_parquet(url)
 
@@ -38,7 +39,17 @@ def get_fantasypros_ecr(seasons):
     date_week_map = {}
     for season in seasons:
 
-        detailed_weeks_map = get_detailed_weeks_for_season(season)
+        if schedule is None:
+            detailed_weeks_map = get_detailed_weeks_for_season(season)
+        else:
+            days = schedule[schedule.season.eq(season)].assign(day=lambda games: pd.to_datetime(games.gameday))
+            first = days.groupby('week').day.min().sort_index()
+            next_start = days.week.map(first.shift(-1))
+            # Keep the next slate's rankings in its own window if a game was postponed into it.
+            in_slate = days[next_start.isna() | days.day.lt(next_start)]
+            end = in_slate.groupby('week').day.max().reindex(first.index).fillna(first).cummax()
+            start = end.shift().add(pd.Timedelta(days=1)).fillna(first.min() - pd.Timedelta(days=7))
+            detailed_weeks_map = pd.DataFrame({'start_date': start, 'end_date': end}).reset_index().to_dict('records')
         for date in df['scrape_date'][df.season == season].copy().dt.date.unique():
             date_week_map[date.strftime('%Y-%m-%d')] = 0  # Default to week 0 if no match found (these are preweek entries so this is treated as preseason)
             for week in detailed_weeks_map:
@@ -65,6 +76,14 @@ def get_fantasypros_ecr(seasons):
 
     df = df[df['id'].notnull()].copy()
     df['id'] = df['id'].astype(int).astype(str)
+    if include_unmapped:
+        fp_join = fp_join.drop_duplicates()
+        ambiguous = fp_join.loc[fp_join.fantasypros_id.duplicated(keep=False), 'fantasypros_id'].unique()
+        conflicts = df[df.id.isin(ambiguous)]
+        for season, count in conflicts.groupby('season').size().items():
+            print(f"    Fantasy ECR season={season} ambiguous_provider_id: {count}")
+        df = df[~df.id.isin(ambiguous)]
+        fp_join = fp_join[~fp_join.fantasypros_id.isin(ambiguous)]
     df = df.merge(fp_join, left_on='id', right_on='fantasypros_id', how='left').drop(columns=['fantasypros_id', 'id'])
 
     # Select and return relevant columns
@@ -91,10 +110,13 @@ def get_fantasypros_ecr(seasons):
     team_df['player_id'] = team_df['mergename'].map(T_MERGENAME_TO_PLAYERID)
     team_df['espn_id'] = team_df['player_id'].map({v: k for k, v in T_ESPN_TO_PLAYERID.items()})
     player_df = df[df.pos != 'DST'].copy()
-    player_df = player_df[((player_df['player_id'].notnull()) | (player_df['espn_id'].notnull()))].copy()
     df = pd.concat([player_df, team_df], ignore_index=True)
-    df = df[df.espn_id.notnull()].copy().drop(columns=['team', 'pos'])
-    df['espn_id'] = df['espn_id'].astype(int)
+    if include_unmapped:
+        df = team_id_repl(df)
+        df['espn_id'] = df['espn_id'].astype('Int64')
+    else:
+        df = df[df.espn_id.notnull()].copy().drop(columns=['team', 'pos'])
+        df['espn_id'] = df['espn_id'].astype(int)
 
     if df[df.season==df.season.max()].week.max() ==0:
         df.loc[df.season==df.season.max(),'week'] = 1

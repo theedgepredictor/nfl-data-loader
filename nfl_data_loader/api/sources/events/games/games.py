@@ -4,6 +4,23 @@ from nfl_data_loader.utils.formatters.reformat_game_scores import score_clean
 from nfl_data_loader.utils.formatters.reformat_team_name import team_id_repl
 
 
+def schedule_kickoff(schedule):
+    """Convert nflverse's Eastern schedule times to UTC."""
+    local = pd.to_datetime(schedule["gameday"].astype("string") + " " + schedule["gametime"].astype("string"), errors="coerce")
+    return local.dt.tz_localize("America/New_York", ambiguous="NaT", nonexistent="NaT").dt.tz_convert("UTC")
+
+
+def edge_game_ids(schedule):
+    """Anchor Edge Predictor IDs to the stable ESPN event key."""
+    espn = pd.to_numeric(schedule.get('espn', pd.Series(index=schedule.index, dtype='Int64')),
+                         errors='coerce').astype('Int64').astype('string')
+    ids = 'tep-nfl-espn-' + espn
+    duplicates = ids.notna() & ids.duplicated(keep=False)
+    if duplicates.any():
+        raise ValueError(f'Ambiguous ESPN event IDs: {ids[duplicates].unique().tolist()}')
+    return ids
+
+
 def get_schedules(seasons, season_type='REG'):
     if min(seasons) < 1999:
         raise ValueError('Data not available before 1999.')

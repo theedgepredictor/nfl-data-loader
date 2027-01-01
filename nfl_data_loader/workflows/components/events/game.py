@@ -2,7 +2,7 @@ import datetime
 import pandas as pd
 
 from nfl_data_loader.api.sources.events.elo.elo import get_qb_elo
-from nfl_data_loader.api.sources.events.games.games import get_schedules
+from nfl_data_loader.api.sources.events.games.games import edge_game_ids, get_schedules
 from nfl_data_loader.workflows.transforms.events.targets import event_targets
 from nfl_data_loader.workflows.transforms.events.vegas_lines import make_cover_feature
 
@@ -12,12 +12,13 @@ class GameComponent:
     Builds game-level feature stores, including rolling averages for EPA, points, Vegas lines, and Elo ratings.
     Used for event-based modeling and downstream analytics.
     """
-    def __init__(self, load_seasons, season_type=None):
+    def __init__(self, load_seasons, season_type=None, *, schedule=None):
         """
         Initialize the GameComponent with seasons and season type.
         """
         self.load_seasons = load_seasons
         self.season_type = season_type
+        self.schedule = schedule
         self.db = self.extract()
         self.df = self.run_pipeline()
 
@@ -33,8 +34,8 @@ class GameComponent:
         :return:
         """
         print(f"    Loading schedule data {datetime.datetime.now()}")
-        schedule = get_schedules(self.load_seasons, self.season_type)
-        elo = get_qb_elo(self.load_seasons, self.season_type)
+        schedule = self.schedule if self.schedule is not None else get_schedules(self.load_seasons, self.season_type)
+        elo = get_qb_elo(self.load_seasons, self.season_type, schedule=schedule)
 
         return {
             'games': schedule,
@@ -56,6 +57,7 @@ class GameComponent:
         df = self._add_rolling_cover_pipeline(df.copy())
         df = self._add_elo_pipeline(df.copy())
         return df[[
+            'edge_game_id',
             'home_team',
             'away_team',
             'season',
@@ -93,7 +95,8 @@ class GameComponent:
         :return:
         """
 
-        df = self.db['games'][
+        games = self.db['games']
+        df = games.assign(edge_game_id=edge_game_ids(games))[
             [
                 'season',
                 'week',
@@ -101,6 +104,7 @@ class GameComponent:
                 'away_team',
                 'home_rest',
                 'away_rest',
+                'edge_game_id',
             ]
         ].copy().drop_duplicates(subset=['season', 'week', 'home_team', 'away_team']).reset_index(drop=True)
         df['game_id'] = df.apply(lambda x: f"{x['season']}_{x['week']}_{x['away_team']}_{x['home_team']}", axis=1)
@@ -136,7 +140,7 @@ class GameComponent:
         """
         Adds rolling cover features (e.g., rolling average Vegas cover) to the game DataFrame.
         """
-        away_a, home_a = make_cover_feature(df)
+        away_a, home_a = make_cover_feature(df, schedule_source=self.db['games'])
         df = df.merge(away_a, on=['season', 'week', 'away_team'], how='left').merge(home_a, on=['season', 'week', 'home_team'], how='left')
         return df
 

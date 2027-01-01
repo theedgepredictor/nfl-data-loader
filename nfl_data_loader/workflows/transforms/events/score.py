@@ -1,91 +1,79 @@
+import numpy as np
 import pandas as pd
 
-from nfl_data_loader.workflows.transforms.general.averages import dynamic_window_ewma
+from nfl_data_loader.workflows.transforms.events.history import KEYS, TeamGameHistory
 from nfl_data_loader.workflows.transforms.general.general import make_avg_group_features
 
 
-def make_score_feature(data):
-    """
-    Calculate the score for both offense and defense with dynamic window EWMA.
-
-    Parameters:
-        schedule (DataFrame): Dataframe containing the schedule and scores.
-
-    Returns:
-        DataFrame: Combined dataframe containing offensive and defensive score values with EWMA.
-    """
-    # Separate EPA into passing offense and defense
-    passing_offense_epa = data[
-        (~data['down'].isna()) &
-        (data['play_type'].isin(['pass', 'qb_kneel', 'qb_spike', 'run']))
-        ].copy() \
-        .groupby(['posteam', 'season', 'week'], as_index=False)['posteam_score_post'].last()
-
-    passing_defense_epa = data[
-        (~data['down'].isna()) &
-        (data['play_type'].isin(['pass', 'qb_kneel', 'qb_spike', 'run']))
-        ].copy() \
-        .groupby(['defteam', 'season', 'week'], as_index=False)['defteam_score_post'].last()
-
-    # Lag EPA one period back
-    passing_offense_epa['epa_shifted'] = passing_offense_epa.groupby('posteam')['posteam_score_post'].shift()
-    passing_defense_epa['epa_shifted'] = passing_defense_epa.groupby('defteam')['defteam_score_post'].shift()
-
-    passing_offense_epa['ewma_score'] = passing_offense_epa.groupby('posteam') \
-        .apply(dynamic_window_ewma).values
-
-    passing_defense_epa['ewma_score'] = passing_defense_epa.groupby('defteam') \
-        .apply(dynamic_window_ewma).values
-
-    # Merge offense and defense EPA
-    passing_epa = passing_offense_epa.rename(columns={'posteam': 'team'}).merge(
-        passing_defense_epa.rename(columns={'defteam': 'team'}),
-        on=['team', 'season', 'week'],
-        suffixes=('_offense', '_defense')
-    )
-    features = [column for column in passing_epa.columns if 'ewma' in column] + ['team', 'season', 'week']
-    return passing_epa[features]
+GAME_KEYS = ["season", "week", "home_team", "away_team"]
+FINAL_SCORES = ["home_score", "away_score"]
+SCORE_FEATURES = ["ewma_score_offense", "ewma_score_defense"]
 
 
-def make_qtr_score_group_features(df):
-    """
-    Calculate score for a given groupby_cols. Uses the last value since play by play is sorted
-    """
-    groupby_cols = ['game_id', 'posteam', 'season', 'week', 'qtr']
-    score = df[groupby_cols + ['posteam_score_post', 'defteam_score_post']].copy()
-    score = score.groupby(groupby_cols).nth(-1)
-    score = score.sort_values(groupby_cols)
-    score['posteam_score_post'] = score.groupby(['game_id', 'posteam'])['posteam_score_post'].diff().fillna(score['posteam_score_post'])
-    score['defteam_score_post'] = score.groupby(['game_id', 'posteam'])['defteam_score_post'].diff().fillna(score['defteam_score_post'])
-    score['point_diff'] = score['posteam_score_post'] - score['defteam_score_post']
-    score = score.rename(columns={'posteam_score_post': 'points', 'defteam_score_post': 'defteam_score'})
-    score[['points', 'point_diff']] = score[['points', 'point_diff']].astype(int)
-    score = score.drop(columns=['defteam_score'])
+def make_score_feature(schedule, *, history=None):
+    """Build score EWMA from schedule finals eligible before each game."""
+    finals = schedule.dropna(subset=FINAL_SCORES)
+    teams = pd.concat([
+        finals[["season", "week", f"{side}_team", f"{side}_score", f"{opp}_score"]]
+        .rename(columns={f"{side}_team": "team", f"{side}_score": SCORE_FEATURES[0],
+                         f"{opp}_score": SCORE_FEATURES[1]})
+        for side, opp in (("home", "away"), ("away", "home"))
+    ], ignore_index=True).sort_values(KEYS).reset_index(drop=True)
+    if history is None and {"gameday", "gametime"}.issubset(schedule):
+        history = TeamGameHistory(schedule)
+    if history is not None:
+        return history.aggregate(teams, method="score")
 
-    # Pivot the table to create columns for each quarter
-    score = score.reset_index()  # Reset index for easier manipulation
-    score_pivot = score.pivot_table(index=['game_id', 'posteam', 'season', 'week'],
-                                    columns='qtr',
-                                    values=['points', 'point_diff'],
-                                    aggfunc='first').fillna(0)
-
-    # Flatten the multi-level column names
-    score_pivot.columns = [f'q{int(qtr)}_{metric}' for metric, qtr in score_pivot.columns]
-
-    # Reset index to get a clean DataFrame
-    score_pivot = score_pivot.reset_index().drop(columns=['game_id'])
-    score_pivot = pd.merge(df[['season', 'week', 'posteam', 'defteam']], score_pivot, on=['season', 'week', 'posteam', ], how='left')
-    group_features_dict = {
-        'q1_point_diff': 'mean',
-        'q2_point_diff': 'mean',
-        'q3_point_diff': 'mean',
-        'q4_point_diff': 'mean',
-        'q5_point_diff': 'mean',
-        'q1_points': 'mean',
-        'q2_points': 'mean',
-        'q3_points': 'mean',
-        'q4_points': 'mean',
-        'q5_points': 'mean',
-    }
-    features = make_avg_group_features(score_pivot, group_features_dict)
+    # Historical fixture callers may supply only season and week.
+    features = teams[KEYS].copy()
+    features[SCORE_FEATURES] = np.nan
+    for _, games in teams.groupby("team"):
+        for row in games.itertuples():
+            prior = games[games.index < row.Index]
+            if row.week != 1:
+                prior = prior[prior.season.eq(row.season)]
+            if not prior.empty:
+                features.loc[row.Index, SCORE_FEATURES] = (
+                    prior[SCORE_FEATURES].ewm(span=max(10, row.week)).mean().iloc[-1].to_numpy()
+                )
     return features
+
+
+def make_qtr_score_group_features(plays, schedule, *, history=None):
+    """Use game-wide quarter-end totals and reconcile them to a schedule final."""
+    score = ["total_home_score", "total_away_score"]
+    quarters = plays.dropna(subset=["qtr", *score]).sort_values("play_id")
+    quarters = quarters.assign(qtr=quarters.qtr.clip(upper=5))
+    quarters = quarters.groupby([*GAME_KEYS, "qtr"], as_index=False)[score].last()
+    quarters = quarters.sort_values([*GAME_KEYS, "qtr"])
+    periods = quarters.groupby(GAME_KEYS)["qtr"].transform("size")
+    has_regulation = periods.ge(4) & quarters.groupby(GAME_KEYS)["qtr"].transform("max").eq(periods)
+    quarters = quarters[has_regulation]
+    ends = quarters.groupby(GAME_KEYS, as_index=False)[score].last()
+    ends = ends.merge(schedule[[*GAME_KEYS, *FINAL_SCORES]].drop_duplicates(), on=GAME_KEYS)
+    ends = ends.loc[ends[score[0]].eq(ends.home_score) & ends[score[1]].eq(ends.away_score), GAME_KEYS]
+    quarters = quarters.merge(ends, on=GAME_KEYS, validate="many_to_one").sort_values([*GAME_KEYS, "qtr"])
+    first = quarters.groupby(GAME_KEYS).cumcount().eq(0)
+    points = quarters.groupby(GAME_KEYS)[score].diff().where(~first, quarters[score], axis=0)
+    quarters[score] = points
+    for team in ("home", "away"):
+        opp = "away" if team == "home" else "home"
+        rows = quarters[["season", "week", "qtr", f"{team}_team", f"{opp}_team"]].copy()
+        rows = rows.rename(columns={f"{team}_team": "posteam", f"{opp}_team": "defteam"})
+        rows["points"] = quarters[f"total_{team}_score"]
+        rows["point_diff"] = rows.points - quarters[f"total_{opp}_score"]
+        if team == "home":
+            sides = rows
+        else:
+            sides = pd.concat([sides, rows], ignore_index=True)
+
+    columns = pd.MultiIndex.from_product([["points", "point_diff"], [1, 2, 3, 4, 5]])
+    index = ["season", "week", "posteam", "defteam"]
+    table = sides.pivot(index=index, columns="qtr", values=["points", "point_diff"])
+    table = table.reindex(columns=columns).fillna(0)
+    table.columns = [f"q{quarter}_{metric}" for metric, quarter in table.columns]
+    if table.empty:
+        return pd.DataFrame(columns=["team", "season", "week", *[
+            f"avg_{column}_{side}" for column in table for side in ("offense", "defense")
+        ]])
+    return make_avg_group_features(table.reset_index(), dict.fromkeys(table.columns, "mean"), history=history)

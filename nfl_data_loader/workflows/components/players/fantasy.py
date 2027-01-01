@@ -7,6 +7,7 @@ from nfl_data_loader.api.sources.players.adv.fantasy.projections import get_play
 from nfl_data_loader.api.sources.players.adv.fantasy.ranks import get_fantasypros_ecr
 from nfl_data_loader.api.sources.players.adv.fantasy.watson import get_player_watson_projections
 from nfl_data_loader.utils.utils import find_year_for_season, find_week_for_season
+from nfl_data_loader.workflows.transforms.players.fantasy import pregame_fantasy
 
 class PlayerFantasyComponent:
     """
@@ -14,8 +15,9 @@ class PlayerFantasyComponent:
     Handles roster, starter, injury, depth chart, and game participation data.
     For PoC, focuses on QBs.
     """
-    def __init__(self, load_seasons):
+    def __init__(self, load_seasons, *, schedule=None):
         self.load_seasons = load_seasons
+        self.schedule = schedule
         self.db = self.extract()
         self.df = self.run_pipeline()
 
@@ -29,12 +31,18 @@ class PlayerFantasyComponent:
         Returns dict of DataFrames with harmonized keys/dtypes.
         """
         print(f"    Loading fantasy projections data [{datetime.datetime.now()}]")
-        projections = pd.concat(get_player_fantasy_projections(season, mode='weekly', group='ALL') for season in self.load_seasons)
+        observation_options = {"keep_observations": True} if self.schedule is not None else {}
+        projections = pd.concat(
+            get_player_fantasy_projections(season, mode='weekly', group='ALL', **observation_options)
+            for season in self.load_seasons
+        )
         print(f"    Loading Watson projections data [{datetime.datetime.now()}]")
-        watson = pd.concat(get_player_watson_projections(season) for season in self.load_seasons)
+        watson = pd.concat(get_player_watson_projections(season, keep_observations=self.schedule is not None)
+                           for season in self.load_seasons)
 
         print(f"    Loading FantasyPros ECR data [{datetime.datetime.now()}]")
-        ecr = get_fantasypros_ecr(self.load_seasons)
+        ecr_options = {"include_unmapped": True, "schedule": self.schedule} if self.schedule is not None else {}
+        ecr = get_fantasypros_ecr(self.load_seasons, **ecr_options)
 
         self.db = {
             "projections": projections,
@@ -44,6 +52,8 @@ class PlayerFantasyComponent:
         return self.db
 
     def run_pipeline(self):
+        if self.schedule is not None:
+            return pregame_fantasy(self.db['projections'], self.db['watson'], self.db['ecr'], self.schedule)
         df = pd.merge(self.db['projections'], self.db['watson'], on=['player_id','espn_id', 'season','week'], how='left')
         df = pd.merge(df, self.db['ecr'], on=['player_id','espn_id', 'season','week'], how='left')
         return df
