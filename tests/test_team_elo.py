@@ -62,3 +62,17 @@ def test_rejects_kickoff_equality_and_late_settings():
         build(None, as_of="2026-09-13T17:00:00Z")
     with pytest.raises(ValueError, match="pinned revisions and availability"):
         build(None, settings={**SETTINGS, "available_at": CUTOFF})
+
+
+def test_home_tie_uses_regressed_seed_and_home_field_advantage():
+    games = schedule("2026-09-06T21:00:00Z")
+    games["location"] = "Home"
+    games.loc[0, "away_score"] = 24
+    rows = build_team_elo(games, seed={**SEED, "ratings": {"SF": 1655, "LA": 1355}},
+                          settings=SETTINGS, season=2026, week=2, as_of=CUTOFF).set_index("team")
+    home_start, away_start = 1605, 1405
+    expected_home = 1 / (10 ** (-275 / 800) + 1)
+    shift = 25 * math.log(2) * 2.2 * (0.5 - expected_home)
+    assert rows.loc["SF", "elo_pre"] == pytest.approx(home_start + shift)
+    assert rows.loc["LAR", "elo_pre"] == pytest.approx(away_start - shift)
+    assert rows.loc["SF", "elo_prob"] == pytest.approx(1 / (10 ** (-(275 + 2 * shift) / 800) + 1))
