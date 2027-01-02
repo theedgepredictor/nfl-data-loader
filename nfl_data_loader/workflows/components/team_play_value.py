@@ -34,6 +34,8 @@ def _scrimmage(p):
     eligible = ((p.play_type.isin(["pass", "run"]) | dpi) & p.down.notna() & p.ydstogo.gt(0)
                 & p.qb_kneel.ne(1) & p.qb_spike.ne(1) & p.two_point_attempt.ne(1))
     s = p.loc[eligible].copy()
+    if np.isinf(s[["yards_gained", "penalty_yards"]].to_numpy(float)).any():
+        raise ValueError("Play Value scrimmage yardage must be finite when present")
     d = s["free_first"] = dpi.loc[s.index]
     s.loc[d, "yards_gained"], s.loc[d, "qb_dropback"] = s.penalty_yards[d], 1
     s["is_pass"] = ((s.qb_dropback == 1) | (s.play_type == "pass")).astype("int8")
@@ -112,19 +114,18 @@ def _history(schedule, plays, season, week, cutoff, reconstructed):
     if reconstructed:
         proxy = (pd.to_datetime(finals.gameday) + pd.Timedelta(days=1)).dt.tz_localize("America/New_York")
         available = available.fillna(proxy.dt.tz_convert("UTC"))
-    finals = finals.assign(pbp_available_at=available)
-    finals = finals.loc[finals.pbp_available_at.lt(cutoff)].copy()
-    if finals.pbp_available_at.le(finals.kickoff).any():
+    eligible = finals.assign(pbp_available_at=available).loc[available.lt(cutoff)].copy()
+    if eligible.pbp_available_at.le(eligible.kickoff).any():
         raise ValueError("play facts must be available after kickoff")
-    finals["available_at"] = finals[["final_available_at", "pbp_available_at"]].max(axis=1)
+    eligible["available_at"] = eligible[["final_available_at", "pbp_available_at"]].max(axis=1)
 
     missing = set(PLAY_FIELDS + ["season", "week", "home_team"]).difference(plays.columns)
     if missing:
         raise ValueError(f"Play Value PBP is missing {sorted(missing)}")
-    plays = plays.loc[plays.game_id.isin(finals.game_id) & plays.posteam.notna() & plays.defteam.notna(),
+    plays = plays.loc[plays.game_id.isin(eligible.game_id) & plays.posteam.notna() & plays.defteam.notna(),
                       PLAY_FIELDS + ["season", "week", "home_team"]]
     plays = team_id_repl(plays).merge(
-        finals[["game_id", "season", "week", "home_team", "away_team", "location", "available_at"]],
+        eligible[["game_id", "season", "week", "home_team", "away_team", "location", "available_at"]],
         on="game_id", validate="many_to_one", suffixes=("_source", ""),
     )
     for column in ("season", "week", "home_team"):
@@ -137,8 +138,10 @@ def _history(schedule, plays, season, week, cutoff, reconstructed):
         raise ValueError("Play Value PBP teams or location conflict with the schedule")
     if plays.play_id.isna().any() or plays.duplicated(["game_id", "play_id"]).any():
         raise ValueError("missing or duplicate Play Value play identity")
+    if not reconstructed and not eligible.game_id.isin(plays.game_id).all():
+        raise ValueError("Play Value PBP is missing games declared available before as_of")
     plays.loc[plays.location.eq("Neutral"), "home_team"] = ""
-    return plays.sort_values(["season", "game_id", "play_id"])
+    return plays.sort_values(["season", "game_id", "play_id"]), finals
 
 
 def _scrimmage_games(plays, models, weights):
@@ -216,7 +219,13 @@ def build_team_play_value(schedule, plays, *, settings, models, season, week, as
         raise ValueError("Play Value cutoff must strictly precede slate kickoffs")
     half, summer, lam, lam_kick, play_weights, kick_weights = _parameters(settings, cutoff, reconstructed)
 
-    history = _history(schedule, plays, season, week, cutoff, reconstructed)
+    history, finals = _history(schedule, plays, season, week, cutoff, reconstructed)
+    for label, eligible in (("rating", finals.loc[finals.season.ge(season - 2)]),
+                            ("kick_reference", finals.loc[finals.season.eq(season - 3)])):
+        missing = eligible.loc[~eligible.game_id.isin(history.game_id)]
+        for name, games_in_sample in (("eligible_finals", eligible), ("finals_without_eligible_pbp", missing)):
+            counts = pd.concat([games_in_sample.home_team, games_in_sample.away_team]).value_counts()
+            sides[f"{label}_{name}"] = sides.team.map(counts).fillna(0).astype("int64")
     scored, games = _scrimmage_games(history.loc[history.season.ge(season - 2)], models, play_weights)
     kicks, kick_games, kick_reference_at = _kick_games(history, season, kick_weights)
 
@@ -253,8 +262,11 @@ def build_team_play_value(schedule, plays, *, settings, models, season, week, as
     sides["pv_total"] = sides.pv_off - sides.pv_def + sides.pv_st
 
     # Ratings share fitted league effects and centering, including the kick reference.
-    last = pd.Series([scored.available_at.max(), kicks.available_at.max(), kick_reference_at],
-                     dtype="datetime64[ns, UTC]").max()
-    has_rating = sides[["pv_off", "pv_def", "pv_st"]].notna().any(axis=1)
-    sides["last_play_value_available_at"] = pd.Series(last, index=sides.index, dtype="datetime64[ns, UTC]").where(has_rating)
+    last_scrimmage = pd.Series(scored.available_at.max(), index=sides.index, dtype="datetime64[ns, UTC]")
+    last_kick = pd.Series([kicks.available_at.max(), kick_reference_at], dtype="datetime64[ns, UTC]").max()
+    last_special_teams = pd.Series(last_kick, index=sides.index, dtype="datetime64[ns, UTC]")
+    sides["last_play_value_available_at"] = pd.concat([
+        last_scrimmage.where(sides[["pv_off", "pv_def"]].notna().any(axis=1)),
+        last_special_teams.where(sides.pv_st.notna()),
+    ], axis=1).max(axis=1)
     return sides

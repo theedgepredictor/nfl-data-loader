@@ -91,3 +91,41 @@ def test_missing_kicks_leave_only_special_teams_and_total_null(inputs):
     assert rows.plays_st.eq(0).all()
     assert rows.pv_st.isna().all()
     assert rows.pv_total.isna().all()
+
+
+def test_missing_declared_play_facts_reject_capture_and_show_replay_gap(inputs):
+    schedule, plays, args = inputs
+    absent = plays.loc[plays.game_id.ne("first")]
+    with pytest.raises(ValueError, match="missing games declared available"):
+        build_team_play_value(schedule, absent, **args)
+    replay = build_team_play_value(schedule, absent, reconstructed=True, **args)
+    assert replay.rating_eligible_finals.eq(2).all()
+    assert replay.rating_finals_without_eligible_pbp.eq(2).all()
+    assert replay.pv_total.isna().all()
+
+
+def _legacy_fixture(schedule, plays):
+    prior = dict(schedule.iloc[0], season=2025, game_id="prior", gameday="2025-09-07", espn=40,
+                 final_available_at="2025-09-07T21:00:00Z", pbp_available_at="2025-09-07T22:00:00Z")
+    schedule = pd.concat([schedule, pd.DataFrame([prior])], ignore_index=True)
+    schedule.loc[schedule.game_id.eq("first"), "location"] = "Neutral"
+    earlier = plays.loc[plays.game_id.eq("first")].assign(season=2025, game_id="prior")
+    earlier.loc[earlier.play_id.eq(1), "yards_gained"] = 5
+    earlier.loc[earlier.play_id.eq(3), "epa"] = 2
+    return schedule, pd.concat([plays, earlier], ignore_index=True)
+
+
+def test_team_ratings_match_legacy_values_with_neutral_and_prior_kicks(inputs):
+    schedule, plays, args = inputs
+    schedule, plays = _legacy_fixture(schedule, plays)
+    rows = build_team_play_value(schedule, plays, **args).set_index("team")
+    # Reference values from the model-store playvalue.forecast team calculation.
+    expected = {
+        "SF": [-1.7105038920550776e-05, 1.712822925868223e-05, .01107359310951064, np.nan,
+               np.nan, .01109071014842511, -.06046829052015809, -.06050252378833732],
+        "LAR": [1.7128229258680483e-05, -1.710503892054867e-05, np.nan, .011073593109510642,
+                .011090710148425106, np.nan, -.06046829052015809, -.06043405725197886],
+    }
+    columns = ["pv_off", "pv_def", "pv_off_pass", "pv_def_pass", "pv_off_run", "pv_def_run", "pv_st", "pv_total"]
+    for team, values in expected.items():
+        np.testing.assert_allclose(rows.loc[team, columns].to_numpy(float), values, atol=1e-10, rtol=0)
