@@ -68,9 +68,9 @@ def _team_history(plays, sides):
     plays["available_at"] = plays[["final_available_at", "pbp_available_at"]].max(axis=1)
     observed = pd.concat([
         plays.groupby("posteam").available_at.max(), plays.groupby("defteam").available_at.max(),
-    ]).groupby(level=0).max()
+    ]).groupby(level=0).max().to_dict()
     sides["last_pbp_available_at"] = pd.concat(
-        [sides.team.map(observed), sides.opponent.map(observed)], axis=1
+        [pd.to_datetime(sides[column].map(observed), utc=True) for column in ("team", "opponent")], axis=1
     ).max(axis=1)
     return sides
 
