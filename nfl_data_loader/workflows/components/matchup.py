@@ -102,22 +102,13 @@ def _player_history(stats, sides):
     return sides.drop(columns="is_home").merge(totals.reset_index(), on="team", how="inner")
 
 
-def build_matchup(schedule, plays, player_stats, *, season, week, as_of, reconstructed=False):
-    """Build season-to-date team and observed player inputs for one regular-season slate.
-
-    Supply offset-aware per-game fact availability in the schedule. Missing
-    times exclude their facts in captured mode. Reconstructed mode fills
-    missing times with next Eastern midnight and labels the output.
-    """
-    cutoff = _utc(as_of)
-    if pd.isna(cutoff):
-        raise ValueError("as_of is required")
+def _schedule_slate(schedule, season, week, cutoff, reconstructed):
     required = {"game_type", "game_id", "espn", "gameday", "gametime", "home_score", "away_score", *IDENTITY}
     missing = required.difference(schedule.columns)
     if missing:
         raise ValueError(f"schedule is missing {sorted(missing)}")
     games = schedule.loc[schedule.season.eq(season) & schedule.game_type.eq("REG")].reset_index(drop=True)
-    games = team_id_repl(score_clean(games))
+    games = team_id_repl(games)
     if (games[["game_id", *IDENTITY]].isna().any().any() or games.game_id.duplicated().any()
             or games.duplicated(IDENTITY).any() or games.home_team.eq(games.away_team).any()):
         raise ValueError("missing or ambiguous schedule game identity")
@@ -136,6 +127,21 @@ def build_matchup(schedule, plays, player_stats, *, season, week, as_of, reconst
     ], ignore_index=True).sort_values(["kickoff", "game_id", "is_home"], ignore_index=True)
     sides["as_of"] = cutoff
     sides["availability_mode"] = "reconstructed" if reconstructed else "captured"
+    return games, sides
+
+
+def build_matchup(schedule, plays, player_stats, *, season, week, as_of, reconstructed=False):
+    """Build season-to-date team and observed player inputs for one regular-season slate.
+
+    Supply offset-aware per-game fact availability in the schedule. Missing
+    times exclude their facts in captured mode. Reconstructed mode fills
+    missing times with next Eastern midnight and labels the output.
+    """
+    cutoff = _utc(as_of)
+    if pd.isna(cutoff):
+        raise ValueError("as_of is required")
+    games, sides = _schedule_slate(schedule, season, week, cutoff, reconstructed)
+    games = score_clean(games)
 
     prior = games.loc[games.kickoff.lt(cutoff) & games.home_score.notna() & games.away_score.notna()].copy()
     proxy = None
