@@ -48,6 +48,9 @@ def test_only_eligible_history_contributes(inputs):
     assert pd.isna(rows.loc["LAR", "pv_off_pass"])
     assert pd.notna(rows.loc["SF", "pv_off_pass"])
     assert rows.pv_total.notna().all()
+    assert rows.rating_eligible_finals.eq(2).all()
+    assert rows.rating_finals_without_dated_pbp.eq(1).all()
+    assert rows.rating_dated_pbp_games_without_plays.eq(0).all()
     assert rows.last_play_value_available_at.eq(pd.Timestamp("2026-09-06T22:00:00Z")).all()
     plays.loc[plays.game_id.eq("late"), "yards_gained"] = -50
     pd.testing.assert_frame_equal(rows, build_team_play_value(schedule, plays, **args).set_index("team"))
@@ -100,7 +103,8 @@ def test_missing_declared_play_facts_reject_capture_and_show_replay_gap(inputs):
         build_team_play_value(schedule, absent, **args)
     replay = build_team_play_value(schedule, absent, reconstructed=True, **args)
     assert replay.rating_eligible_finals.eq(2).all()
-    assert replay.rating_finals_without_eligible_pbp.eq(2).all()
+    assert replay.rating_finals_without_dated_pbp.eq(1).all()
+    assert replay.rating_dated_pbp_games_without_plays.eq(1).all()
     assert replay.pv_total.isna().all()
 
 
@@ -129,3 +133,25 @@ def test_team_ratings_match_legacy_values_with_neutral_and_prior_kicks(inputs):
     columns = ["pv_off", "pv_def", "pv_off_pass", "pv_def_pass", "pv_off_run", "pv_def_run", "pv_st", "pv_total"]
     for team, values in expected.items():
         np.testing.assert_allclose(rows.loc[team, columns].to_numpy(float), values, atol=1e-10, rtol=0)
+
+
+def test_oldest_kick_reference_changes_rating_without_adding_samples(inputs):
+    schedule, plays, args = inputs
+    games, samples = [], []
+    for year, value in ((2023, 4.), (2024, 2.)):
+        game_id = f"kick-{year}"
+        games.append(dict(schedule.iloc[0], season=year, game_id=game_id, gameday=f"{year}-09-10",
+                          final_available_at=f"{year}-09-10T21:00:00Z", pbp_available_at=f"{year}-09-10T22:00:00Z"))
+        samples.append(dict(plays.loc[plays.play_id.eq(3)].iloc[0], season=year, game_id=game_id, epa=value))
+    schedule = pd.concat([schedule, pd.DataFrame(games)], ignore_index=True)
+    plays = pd.concat([plays, pd.DataFrame(samples)], ignore_index=True)
+    baseline = build_team_play_value(schedule, plays, **args).set_index("team")
+    assert baseline.plays_st.eq(3).all()
+    assert baseline.kick_reference_eligible_finals.eq(1).all()
+    without_reference = build_team_play_value(
+        schedule.loc[schedule.season.ne(2023)], plays.loc[plays.season.ne(2023)], **args
+    ).set_index("team")
+    assert without_reference.plays_st.eq(3).all()
+    weight = .5 ** ((2 * 22 + 2) / 20) * .5 ** 2
+    expected = (-2 * 20 / 21) * weight / (12 + weight + .5 ** (2 / 20)) * (1 - 2 / 32)
+    np.testing.assert_allclose(baseline.pv_st - without_reference.pv_st, expected, rtol=0, atol=1e-12)

@@ -141,7 +141,7 @@ def _history(schedule, plays, season, week, cutoff, reconstructed):
     if not reconstructed and not eligible.game_id.isin(plays.game_id).all():
         raise ValueError("Play Value PBP is missing games declared available before as_of")
     plays.loc[plays.location.eq("Neutral"), "home_team"] = ""
-    return plays.sort_values(["season", "game_id", "play_id"]), finals
+    return plays.sort_values(["season", "game_id", "play_id"]), finals, eligible
 
 
 def _scrimmage_games(plays, models, weights):
@@ -219,11 +219,16 @@ def build_team_play_value(schedule, plays, *, settings, models, season, week, as
         raise ValueError("Play Value cutoff must strictly precede slate kickoffs")
     half, summer, lam, lam_kick, play_weights, kick_weights = _parameters(settings, cutoff, reconstructed)
 
-    history, finals = _history(schedule, plays, season, week, cutoff, reconstructed)
+    history, finals, dated_plays = _history(schedule, plays, season, week, cutoff, reconstructed)
     for label, eligible in (("rating", finals.loc[finals.season.ge(season - 2)]),
                             ("kick_reference", finals.loc[finals.season.eq(season - 3)])):
-        missing = eligible.loc[~eligible.game_id.isin(history.game_id)]
-        for name, games_in_sample in (("eligible_finals", eligible), ("finals_without_eligible_pbp", missing)):
+        has_date = eligible.game_id.isin(dated_plays.game_id)
+        has_plays = eligible.game_id.isin(history.game_id)
+        for name, games_in_sample in (
+            ("eligible_finals", eligible),
+            ("finals_without_dated_pbp", eligible.loc[~has_date]),
+            ("dated_pbp_games_without_plays", eligible.loc[has_date & ~has_plays]),
+        ):
             counts = pd.concat([games_in_sample.home_team, games_in_sample.away_team]).value_counts()
             sides[f"{label}_{name}"] = sides.team.map(counts).fillna(0).astype("int64")
     scored, games = _scrimmage_games(history.loc[history.season.ge(season - 2)], models, play_weights)
