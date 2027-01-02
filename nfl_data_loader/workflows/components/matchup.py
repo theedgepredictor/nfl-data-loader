@@ -108,7 +108,7 @@ def _schedule_slate(schedule, season, week, cutoff, reconstructed):
     if missing:
         raise ValueError(f"schedule is missing {sorted(missing)}")
     games = schedule.loc[schedule.season.eq(season) & schedule.game_type.eq("REG")].reset_index(drop=True)
-    games = team_id_repl(score_clean(games))
+    games = team_id_repl(games)
     if (games[["game_id", *IDENTITY]].isna().any().any() or games.game_id.duplicated().any()
             or games.duplicated(IDENTITY).any() or games.home_team.eq(games.away_team).any()):
         raise ValueError("missing or ambiguous schedule game identity")
@@ -141,6 +141,7 @@ def build_matchup(schedule, plays, player_stats, *, season, week, as_of, reconst
     if pd.isna(cutoff):
         raise ValueError("as_of is required")
     games, sides = _schedule_slate(schedule, season, week, cutoff, reconstructed)
+    games = score_clean(games)
 
     prior = games.loc[games.kickoff.lt(cutoff) & games.home_score.notna() & games.away_score.notna()].copy()
     proxy = None
